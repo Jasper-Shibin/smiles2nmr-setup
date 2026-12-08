@@ -1,0 +1,7 @@
+build/
+dist/
+*.spec
+.buildenv/
+xtb_bundle/
+installer_output/
+__pycache__/

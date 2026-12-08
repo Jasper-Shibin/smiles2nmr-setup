@@ -1,0 +1,109 @@
+# smiles2nmr setup window
+
+A window for setting up and running `smiles2nmr_vscode.py`. You can enter the SMILES, pick the method, basis set and solvent from dropdown lists, start the run, and watch its progress.
+
+## Two ways to use it
+
+**A. With your normal Python (quickest)**
+1. Put `smiles2nmr_gui.py` in the same folder as `smiles2nmr_vscode.py`. This zip already contains both.
+2. Double-click `Start smiles2nmr setup.bat`, or open `smiles2nmr_gui.py` in VS Code and press Run.
+   It needs `pip install rdkit numpy pillow matplotlib openpyxl`. matplotlib draws the spectra and openpyxl writes the Excel file; without them, everything else still works.
+
+**B. As a Windows program with an installer**
+1. Double-click `build_windows_exe.bat`. The first time takes 5 to 15 minutes. It makes a private Python environment in `.buildenv` and doesn't change your own Python.
+2. When it finishes, the program is in `dist\smiles2nmr_setup\smiles2nmr_setup.exe`.
+3. If Inno Setup 6 is installed (`winget install JRSoftware.InnoSetup`, or from jrsoftware.org), the script also builds
+   `installer_output\smiles2nmr_setup_installer.exe`. That is a normal Setup wizard with a Start-menu entry and an optional desktop icon. It needs no admin rights.
+
+The program still runs ORCA from the path you give on tab 4. ORCA isn't bundled in the program.
+
+## xtb (for ORCA's GOAT conformer search)
+
+ORCA 6.1 runs GOAT through xtb. It expects xtb 6.7.1 or later in the ORCA folder, named `otool_xtb.exe`, together with `libiomp5md.dll`.
+
+- `build_windows_exe.bat` downloads the official xtb 6.7.1 Windows release from the xtb GitHub page. It checks the file's SHA-256 and puts xtb inside the program, in `xtb\` next to the .exe, so the installer contains it.
+- On tab 4, **Set up xtb for GOAT...** copies xtb into your ORCA folder, renamed to `otool_xtb.exe`. It also copies `libiomp5md.dll` if that file isn't there yet. If there is already an `otool_xtb.exe`, the button asks you first and keeps the old file as `otool_xtb.exe.old`.
+- Without the .exe, the same button downloads xtb itself (38 MB) into `%LOCALAPPDATA%\smiles2nmr_gui\xtb`.
+- If Windows doesn't allow the program to write into the ORCA folder (for example under `C:\Program Files`), the button opens both folders so you can copy the two files by hand.
+
+xtb is free software under the LGPL-3.0. Its licence texts and the source link are in `xtb\README_xtb.txt`, `COPYING` and `COPYING.LESSER`. You may share the installer with labmates if those files stay with it. Please cite xtb when you publish GOAT results; the references are in `README_xtb.txt`.
+
+## The six tabs
+
+1. **Molecules**: add the candidates with a name (this becomes the folder name, e.g. `Isomer-A`), a SMILES, the solvent (CDCl3, DMSO-d6, ...) and the charge (auto from the SMILES). Each SMILES is checked with RDKit and drawn with the atom numbers that the results use. The tab warns you about:
+   - stereocentres without @/@@ and C=C bonds without E/Z,
+   - elements that the chosen basis sets don't cover,
+   - iodine and other heavy atoms (HALA),
+   - duplicate structures.
+2. **Method & basis set**: a "Quick choice" fills in a published level of theory:
+   - Recommended
+   - Fast
+   - DP4+
+   - CHESHIRE
+   - CENSO
+   - Heavy atoms X2C
+   - Heavy atoms ECP
+
+   You can also pick each step yourself: conformer search (RDKit or GOAT), the geometry method, the NMR functional and basis set, and the J couplings on/off with their basis set. Each choice has a one-line explanation.
+3. **Experiment (optional)**: type or paste the experimental shifts, one per line, e.g. `C5, 17.5` or `H@5, 3.80` (H@5 means the H atoms on atom 5). "Fill in a template" lists every atom for you. With these shifts, the run adds MAE, max. error and RMSD per candidate, a linear-scaling fit, **DP4 probabilities** for candidates in the same solvent, `dp4plus_input.csv` for the official DP4+ sheet, and the experimental lines under the simulated spectra.
+4. **Computer & run**: set the ORCA path (the tab checks that orca.exe and otool_xtb are there), the working folder, the ORCA jobs at once (each on 1 core, no MPI), the memory per job (the tab checks it against your RAM), the temperature, the step report and an optional experimental CSV.
+   - *Check settings and show the ORCA inputs* shows the exact `! ...` lines that ORCA will get.
+   - *Save as a .py with these settings* writes a copy of `smiles2nmr_vscode.py` with your choices filled in, so you can run it from VS Code without the window.
+5. **Progress & log**: this tab shows the overall progress bar with the time left, each molecule's step and how many of its jobs are done, and every ORCA job that is running now. For each running job it shows what the job is doing and when its output last changed. Below that is the full log. **Stop** ends the running ORCA jobs. Finished jobs are kept, and *Start run* continues from where the run stopped.
+
+## New in this version
+
+- **More nuclei.** On tab 2, step 4, you can tick 19F, 31P, 15N and 29Si as well as 1H and 13C. Each nucleus is referenced to its usual standard, calculated at the same level and in the same solvent:
+  - TMS for 1H, 13C and 29Si,
+  - CFCl3 for 19F,
+  - nitromethane for 15N (add 380.5 ppm for the liquid-NH3 scale),
+  - PH3 for 31P, put on the 85 % H3PO4 scale with delta(PH3) = -266.1 ppm.
+
+  Each element gets its own labelled picture and list. Molecules without that element are not re-run.
+- **Several solvents per molecule.** On tab 1, click "More solvents...". Each solvent becomes its own folder, e.g. `Isomer-A_chloroform` and `Isomer-A_dmso`. A molecule with only one solvent keeps its plain name, so earlier runs are re-used.
+- **Solvent model.** Choose CPCM (the default, as before) or SMD on tab 2.
+- **Multiplicity.** Set it per molecule, with a check that it fits the number of electrons. Radicals get a warning, because these shieldings are not paramagnetic NMR shifts.
+- **Load structures.** "Load .mol / .sdf / .xyz..." adds the molecules in a file as candidates. An .sdf may hold several, and stereochemistry is taken from the 3D coordinates. To draw a molecule, draw it in ChemDraw, then use Edit > Copy As > SMILES and paste it, or save it as .mol and load it.
+
+6. **Results**: shows the DP4 table, the errors and every candidate's shift and coupling lists, plus a viewer for all the pictures: labelled structures, simulated spectra and the candidate comparison. It opens by itself after a run. It can also load the results of a run started from VS Code.
+
+## Benchmarking: several methods, basis sets and solvents at once
+
+On tab 2 the geometry method and the NMR level are tick boxes. On tab 1, "More solvents..." ticks several solvents. Every combination runs, and the box "What will run" shows how many ORCA jobs that makes before you start.
+
+When you tick more than one level, the folders are nested so that nothing is computed twice:
+
+```
+WORKING_DIR\
+  Isomer-A\
+    chloroform\
+      r2SCAN-3c\                      <- geometry level
+        1_Setup, 2_Conformer_search, 3_Optimization, 5_J_coupling   (shared)
+        NMR_PBE0_pcSseg-2\             <- NMR level
+          4_NMR, results\
+        NMR_mPW1PW_6-311+G2dp\
+          4_NMR, results\
+      B3LYP-D3BJ_def2-SVP\ ...
+    dmso\ ...
+  TMS-reference\<solvent>\<geometry>\NMR_<level>\   (same tree)
+  benchmark.csv      <- every combination side by side (MAE/RMSD/DP4 if you gave experimental shifts)
+```
+
+The conformer search, the optimisations and the J couplings depend only on the geometry level, so they run once and every NMR level re-uses them. With a single level ticked, the old flat layout is used, so earlier runs are still re-used.
+
+## Stage 2 outputs (in the working folder)
+
+- `<name>\results\<name>_spectrum_1H.png` / `_13C.png`: simulated spectra. 1H uses first-order multiplets from the computed J values at the spectrometer frequency you choose on tab 4; 13C is proton-decoupled. If you entered experimental shifts, they are drawn as sticks pointing down.
+- `spectra_<solvent>_1H.png` / `_13C.png`: all candidates stacked above the experimental sticks.
+- `dp4.csv`: DP4 per candidate (1H, 13C, combined), using the original DP4 of Smith & Goodman 2010 on linearly scaled shifts. For **DP4+**, whose parameters depend on the level of theory, paste `dp4plus_input.csv` into the official DP4+ Excel sheet.
+- `results_all.xlsx`: every table of the run in one workbook, with a summary sheet first.
+
+## How the choices reach the pipeline
+
+When you press *Start run*, the window passes your settings to `smiles2nmr_vscode.py` and runs it in the background. Every setting from the window replaces the matching USER SETTINGS value for that run. **The .py file itself is not changed**, so a run you started from VS Code keeps its own settings.
+
+Each run saves its settings and its log in `<working folder>\gui_logs\`. Your last settings are remembered in `%APPDATA%\smiles2nmr_gui\`.
+
+If you change the level of theory, the pipeline runs the affected jobs again and doesn't re-use the old ones. Jobs whose input is unchanged are re-used, as before.
+
+Before a run starts, the window checks the working folder for ORCA output of these candidates that changed in the last 3 minutes. If it finds any, it warns you, because two runs writing the same folders would spoil each other.

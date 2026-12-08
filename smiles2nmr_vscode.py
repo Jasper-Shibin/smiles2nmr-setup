@@ -1,0 +1,3073 @@
+"""
+smiles2nmr_vscode.py  -  SMILES -> Boltzmann-averaged 1H/13C shifts and 1H-1H couplings with ORCA 6
+=====================================================================================================
+
+ONE FILE. Edit the USER SETTINGS block below, then press Run in VS Code (or: python smiles2nmr_vscode.py).
+
+What it does, for every candidate SMILES:
+  1. SMILES -> 3D structure (RDKit)
+  2. conformer search (ORCA GOAT with xtb, or RDKit/MMFF if you have no xtb)
+  3. DFT optimisation + frequencies of every conformer (free energies for the Boltzmann weights)
+  4. NMR shieldings of every conformer inside the energy window
+  5. 1H-1H spin-spin couplings of the same conformers (optional)
+  6. TMS computed at the same level in the same solvent (or your own TMS sigma / scaling factors)
+  7. Boltzmann averaging, equivalent-nuclei averaging (diastereotopic H kept separate, CH3 averaged)
+  8. Results: structures labelled with shifts (PNG + SVG), shift and coupling tables, a text report,
+     side-by-side picture of all candidates. Optional: comparison with experiment + DP4+ input file.
+
+Rerunning is safe: every ORCA job that already ended with "ORCA TERMINATED NORMALLY" is reused, so
+after a crash or a reboot just press Run again.
+
+------------------------------------------------------------------------------------------------
+ONE-TIME SETUP (in the VS Code terminal, with the same Python that VS Code uses):
+
+    pip install rdkit numpy pillow
+
+  * rdkit   - SMILES, 3D structures, symmetry, drawings
+  * numpy   - numbers
+  * pillow  - the combined candidates_*.png picture
+  (that is all; no YAML, no command-line arguments)
+
+ORCA: set ORCA_PATH below to the full path of orca.exe. No MPI is needed: every ORCA job runs on one
+      core (no %pal block), and the speed-up comes from running MAX_PARALLEL_JOBS jobs at the same time.
+xtb:  the GOAT conformer search calls xtb. Download xtb 6.7.1 or newer
+      (github.com/grimme-lab/xtb/releases), copy bin\\xtb.exe into the ORCA folder and rename it
+      otool_xtb.exe. No xtb? Set CONFORMERS["method"] = "rdkit".
+------------------------------------------------------------------------------------------------
+"""
+
+# =================================================================================================
+#  USER SETTINGS
+# =================================================================================================
+
+# ---- Working directory --------------------------------------------------------------------------
+# Every job folder, output, picture and report goes here (one sub-folder per molecule).
+# Give a full Windows path; it is created if it does not exist. It does not depend on the folder
+# VS Code was started from. Empty r"" = a folder "smiles2nmr_work" next to this script.
+WORKING_DIR = r"F:\ORCA\smiles2nmr_work"
+
+# What to do when you press Run:
+#   "run"      - run or resume the whole pipeline
+#   "status"   - count finished / unfinished ORCA jobs, change nothing
+#   "parse"    - show what this script reads from one ORCA .out file (set PARSE_FILE). Do this once
+#                on a real NMR output and a real coupling output to check the parsers.
+#   "presets"  - list the level-of-theory presets
+ACTION = "run"
+PARSE_FILE = r""            # e.g. r"F:\ORCA\smiles2nmr_work\Isomer-A\4_NMR\c001\nmr.out"
+
+# Candidate structures (2-4 is typical). name: SMILES   or   name: {"smiles": ..., "solvent": ...,
+# "charge": ..., "multiplicity": ...}. Names become folder names, so no spaces or special characters.
+# Heavy-atom number = position of the atom in the SMILES (see results\<name>_atom_numbers.png).
+MOLECULES = {
+    "Isomer-A": {"smiles": "C[C@H](O)[C@@H](C)c1ccccc1", "solvent": "chloroform"},
+    "Isomer-B": {"smiles": "C[C@H](O)[C@H](C)c1ccccc1", "solvent": "chloroform"},
+    # "other_sample": {"smiles": "CCOC(C)=O", "solvent": "dmso"},
+}
+
+ORCA_PATH = r"C:\ORCA_6.1.1\orca.exe"
+
+# ---- How many ORCA jobs run at the same time ---------------------------------------------------
+# Each ORCA job is serial (1 core, no MPI). This many jobs run side by side, across all molecules
+# and all stages (GOAT, optimisation, NMR, couplings). Keep it at or below your number of CPU cores,
+# and MAX_PARALLEL_JOBS x MAXCORE below about 75 % of your RAM.
+MAX_PARALLEL_JOBS = 4
+
+# ---- Progress display and watching running jobs ------------------------------------------------
+# SHOW_PROGRESS_BAR: a live line at the bottom of the terminal, redrawn every few seconds:
+#   [#########-----------]  45%  1h12m elapsed, ~1h30m left | Isomer-A Optimization 12/20 | Isomer-B NMR 3/9 | 4 ORCA job(s) running
+# Every STATUS_EVERY_MINUTES a fuller update is printed: a bar per molecule and stage, and for each
+# running ORCA job what it is doing now (SCF, optimisation cycle n, frequencies, NMR ...), how long
+# it has run, when its output last changed, and how much RAM is free. A job whose folder has not changed for
+# STALL_WARNING_MINUTES gets a warning. STALL_KILL_MINUTES > 0 stops such a job (it is marked
+# failed and the run carries on); 0 = never stop jobs automatically. Big molecules on one core can
+# spend a long time in one step (e.g. the frequency part), so do not set the kill time too short.
+SHOW_PROGRESS_BAR = True
+STATUS_EVERY_MINUTES = 5
+STALL_WARNING_MINUTES = 60
+STALL_KILL_MINUTES = 0
+
+MAXCORE = 3000              # MB of memory for each ORCA job (%maxcore)
+
+SOLVENT = "chloroform"      # default when a molecule gives none. "" = gas phase.
+                            # Used as CPCM(...) (or SMD(...)) for DFT and ALPB(...) for GOAT.
+                            # A molecule can also give a LIST of solvents, e.g. "solvent": ["chloroform", "dmso"]:
+                            # it is then calculated once per solvent, as <name>_<solvent> (e.g. Isomer-A_dmso).
+SOLVATION = "cpcm"          # cpcm | smd   (SMD adds non-electrostatic terms; mostly changes the energies)
+SOLVENT_XTB = None          # None = same as SOLVENT. Set this if xtb spells the solvent differently.
+CHARGE = None               # None = formal charge from the SMILES
+MULTIPLICITY = 1
+TEMPERATURE = 298.15        # K, for Boltzmann weights
+
+# Level-of-theory preset. None = use the OPT / NMR / COUPLINGS settings below exactly as written.
+# A preset REPLACES the method/basis settings it lists (ACTION = "presets" shows them):
+#   "pcsseg2"   r2SCAN-3c // PBE0/pcSseg-2              (default level, H-Kr)
+#   "fast"      r2SCAN-3c // PBE0/pcSseg-1              (screening)
+#   "censo"     r2SCAN-3c // PBE0-D4/def2-TZVP          (H-Rn)
+#   "dp4plus"   B3LYP/6-31G(d) // mPW1PW91/6-31+G(d,p)  (the DP4+ level)
+#   "cheshire"  B3LYP/6-31+G(d,p) // mPW1PW91/6-311+G(2d,p) + CHESHIRE CHCl3 scaling
+#   "heavy-x2c" iodine etc.: PBE0 X2C / x2c-TZVPall-s on all atoms
+#   "heavy-ecp" iodine etc.: pcSseg-2 on H-Kr, def2-TZVP + def2-ECP on heavier atoms
+PRESET = None
+
+# Benchmarking: several geometry levels and/or several NMR levels in one run. Every combination is run for
+# every molecule and solvent, in folders
+#   WORKING_DIR\<molecule>\<solvent>\<geometry level>\          conformers, optimisations, J couplings
+#   WORKING_DIR\<molecule>\<solvent>\<geometry level>\NMR_<level>\  NMR jobs and results of that NMR level
+# so all NMR levels re-use the same optimised geometries. The reference compounds (TMS ...) get the same
+# tree, and benchmark.csv compares all combinations (with EXPERIMENTAL_CSV: errors per level).
+# Levels are written "method / basis" ("r2SCAN-3c" for composite methods). Empty lists = no benchmark:
+# OPT and NMR below are used and the folders stay WORKING_DIR\<molecule>\... as before.
+LEVELS = {
+    "opt": [],                  # e.g. ["r2SCAN-3c", "B3LYP D3BJ / def2-SVP"]
+    "nmr": [],                  # e.g. ["PBE0 / pcSseg-2", "mPW1PW / 6-311+G(2d,p)", "PBE0 / pcSseg-1"]
+}
+
+# Optional experimental data -> comparison tables, MAE/RMSD, and dp4plus_input.csv.
+# CSV with header  nucleus,atoms,shift[,label]   atoms = 0-based numbers separated by spaces,
+# or H@<i> = all H on heavy atom i. One file, shared by all candidates. None = skip.
+EXPERIMENTAL_CSV = None     # e.g. r"F:\ORCA\...\exp.csv"
+
+# ---- Stage settings (used as written when PRESET = None) ---------------------------------------
+CONFORMERS = {
+    "method": "goat",           # goat (ORCA GOAT + xtb) | rdkit (ETKDG + MMFF, no xtb needed)
+    "goat_keywords": "XTB GOAT",
+    "goat_block": "MAXEN 6.0",  # extra lines inside %goat ... end ("" for none)
+    "max_conformers": 30,       # lowest-N conformers go on to DFT
+    "rdkit_num_confs": 300,
+    "rdkit_prune_rms": 0.5,
+    "rdkit_window": 6.0,        # kcal/mol (MMFF) for the rdkit method
+    "seed": 42,
+}
+
+OPT = {                         # geometry + free energy for each conformer
+    "method": "r2SCAN-3c",      # functional, or composite method (r2SCAN-3c, B97-3c ...)
+    "basis": "",                # leave empty for composite "-3c" methods
+    "aux": "",                  # e.g. "RIJCOSX AutoAux" or "def2/J RIJCOSX"
+    "keywords": "Opt Freq TightSCF",
+    "extra": "",                # extra input lines (blocks)
+    "energy": "gibbs",          # gibbs | electronic  (energy used for weights)
+    "window": 3.0,              # kcal/mol; conformers above this are dropped before NMR
+    "dedup_energy": 0.1,        # kcal/mol
+    "dedup_rmsd": 0.25,         # Angstrom, heavy atoms after alignment
+    "skip_failed": True,        # drop conformers whose optimisation did not finish
+    "element_basis": {},        # per-element basis, e.g. {"I": "def2-TZVP"}
+    "element_ecp": {},          # per-element ECP,   e.g. {"I": "def2-ECP"}
+}
+
+NMR = {                         # 1H/13C shieldings
+    "method": "PBE0",
+    "basis": "pcSseg-2",
+    "aux": "AutoAux RIJCOSX",
+    "keywords": "TightSCF NMR",
+    "nuclei": ["H", "C"],       # any of H C F P N Si. Each is referenced to its usual standard, computed
+                                # at the same level in the same solvent: TMS (1H 13C 29Si), CFCl3 (19F),
+                                # nitromethane (15N, nitromethane scale) and PH3 (31P, put on the 85 % H3PO4
+                                # scale with delta(PH3) = -266.1 ppm). Only nuclei present in a molecule are
+                                # requested from ORCA, so adding F does not re-run molecules without F.
+    "extra": "",
+    "element_basis": {},        # e.g. {"I": "x2c-TZVPall-s"} or {"*heavy": "def2-TZVP"} (= every atom beyond Kr)
+    "element_ecp": {},          # e.g. {"*heavy": "def2-ECP"}
+}
+
+COUPLINGS = {                   # 1H-1H J couplings
+    "enabled": True,
+    "method": "PBE0",
+    "basis": "pcJ-1",           # Jensen pcJ-n covers H-Ar; use element_basis for heavier atoms
+    "aux": "AutoAux RIJCOSX",
+    "keywords": "TightSCF",
+    "nuclei": ["H"],            # ["H", "C"] adds JCH (more expensive)
+    "terms": "ssfc",            # ssfc = Fermi contact only (dominant for JHH); ssall = all four terms
+    "r_thresh": 5.0,            # Angstrom; pairs further apart are skipped
+    "scale": 1.0,               # multiply all J by this
+    "extra": "",
+    "element_basis": {},
+    "element_ecp": {},
+    "min_report": 0.5,          # Hz; smaller |J| are left out of the 1H list
+}
+
+AVERAGING = {
+    "equivalence": "stereo",    # stereo: diastereotopic H separate, CH3 averaged
+                                # topological: also averages diastereotopic | methyl | none
+    "groups": [],               # extra groups of 0-based atom numbers to average, e.g. [[12, 13]]
+}
+
+REFERENCE = {
+    "tms_sigma": {},            # e.g. {"H": 31.75, "C": 187.9}. Empty = TMS computed once per solvent
+    "scaling": {},              # e.g. {"H": {"slope": -1.0823, "intercept": 31.8486}} (valid only for its level!)
+}
+
+HEAVY_ATOMS = {
+    # Atoms next to these get a HALA flag: scalar calculations miss their spin-orbit shift.
+    "hala_elements": ["Br", "I", "At", "Se", "Te", "Sn", "Pb", "Bi", "Hg", "Sb", "Tl"],
+    "exclude_from_stats": ["alpha"],   # alpha = bonded to the heavy atom; beta = two bonds away
+}
+
+VALIDATE_BASIS = True           # stop before any ORCA job if a basis has no functions for an element
+
+# Detailed step-by-step report for every molecule (results\step_report.md) and for the whole run
+# (WORKING_DIR\run_report.md): settings, ORCA input lines, every job's status and run time, conformers
+# kept or dropped and why, energies, Boltzmann weights, TMS values, and the final shifts.
+# Set to False, or comment the line out, to skip it.
+WRITE_STEP_REPORT = True
+
+# Simulated spectra (needs: pip install matplotlib). 1H: first-order multiplets from the computed J values
+# (strong coupling / roofing is not simulated), Lorentzian lines. 13C: proton-decoupled. With experimental
+# data the experimental shifts are drawn as sticks pointing down under the simulated spectrum.
+SPECTRA = {"enabled": True, "mhz": 400.0, "linewidth_hz": 1.0, "c13_linewidth_ppm": 0.08}
+
+# One Excel workbook with every table of the run (WORKING_DIR\results_all.xlsx; needs: pip install openpyxl)
+EXCEL_EXPORT = True
+
+# DP4 probabilities (Smith & Goodman, J. Am. Chem. Soc. 2010, 132, 12946) are worked out automatically when
+# EXPERIMENTAL_CSV is given and 2 or more candidates share a solvent: linearly scaled shifts, Student-t error
+# model (13C: sigma 2.306 ppm, nu 11.38; 1H: sigma 0.185 ppm, nu 14.18). For DP4+ use dp4plus_input.csv with
+# the official DP4+ Excel sheet (its parameters depend on the level of theory).
+DP4 = {"C": (2.306, 11.38), "H": (0.185, 14.18)}
+
+# =================================================================================================
+#  END OF USER SETTINGS - nothing below needs editing
+# =================================================================================================
+
+import copy
+import csv
+import datetime
+import json
+import re
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import os
+import signal
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+try:
+    import numpy as np
+    from rdkit import Chem, RDLogger
+    from rdkit.Chem import AllChem, Draw
+    from rdkit.Chem.Draw import rdMolDraw2D
+except ImportError as _e:
+    print(f"Missing package ({_e}). In the VS Code terminal run:\n    pip install rdkit numpy pillow")
+    sys.exit(1)
+
+RDLogger.DisableLog("rdApp.warning")
+
+HARTREE_KCAL = 627.509474
+R_KCAL = 1.987204259e-3
+NORMAL_END = "ORCA TERMINATED NORMALLY"
+TMS_SMILES = "C[Si](C)(C)C"
+# nucleus -> (reference compound, its SMILES, its shift on the usual experimental scale in ppm)
+REF_COMPOUNDS = {
+    "H": ("TMS", TMS_SMILES, 0.0), "C": ("TMS", TMS_SMILES, 0.0), "Si": ("TMS", TMS_SMILES, 0.0),
+    "F": ("CFCl3", "FC(Cl)(Cl)Cl", 0.0),
+    "N": ("CH3NO2", "C[N+](=O)[O-]", 0.0),       # nitromethane scale (liquid NH3 scale: add 380.5 ppm)
+    "P": ("PH3", "P", -266.1),                   # secondary reference; delta(PH3) vs 85 % H3PO4
+}
+ISOTOPE = {"H": "1H", "C": "13C", "F": "19F", "P": "31P", "N": "15N", "Si": "29Si"}
+# folder names inside WORKING_DIR\<molecule>\ (old names from earlier versions are renamed on start)
+DIR_SETUP, DIR_CONF, DIR_OPT, DIR_NMR, DIR_J = ("1_Setup", "2_Conformer_search", "3_Optimization", "4_NMR",
+                                                "5_J_coupling")
+_OLD_DIRS = {"00_setup": DIR_SETUP, "01_conf": DIR_CONF, "02_opt": DIR_OPT, "03_nmr": DIR_NMR, "04_j": DIR_J}
+JOB_LABEL = {"goat": "Conformer search", "opt": "Optimization", "nmr": "NMR", "j": "J-coupling"}
+STAGES = ("setup", "conformers", "opt", "nmr", "couplings")
+
+_LOG_LOCK = threading.Lock()
+_ORCA_SLOTS = threading.BoundedSemaphore(1)
+
+
+_BAR = {"text": "", "shown": 0}   # the live progress line at the bottom of the terminal
+
+
+def _bar_clear() -> None:
+    if _BAR["shown"]:
+        sys.stdout.write("\r" + " " * _BAR["shown"] + "\r")
+        _BAR["shown"] = 0
+
+
+def _bar_draw() -> None:
+    if _BAR["text"]:
+        import shutil
+        width = max(20, shutil.get_terminal_size((120, 20)).columns - 1)
+        t = _BAR["text"][:width]
+        sys.stdout.write("\r" + t)
+        _BAR["shown"] = len(t)
+    sys.stdout.flush()
+
+
+def log(msg: str = "") -> None:
+    """Print a message above the live progress line."""
+    with _LOG_LOCK:
+        _bar_clear()
+        print(msg)
+        _bar_draw()
+
+
+# ================================================================================ presets
+_CHESHIRE_CHCL3 = {"H": {"slope": -1.0823, "intercept": 31.8486},
+                   "C": {"slope": -1.0448, "intercept": 186.0596}}
+
+PRESETS = {
+    "pcsseg2": {
+        "about": "Default. r2SCAN-3c geometries + PBE0/pcSseg-2 shieldings (H-Kr only).",
+        "settings": {
+            "opt": {"method": "r2SCAN-3c", "basis": "", "aux": ""},
+            "nmr": {"method": "PBE0", "basis": "pcSseg-2", "aux": "AutoAux RIJCOSX"},
+        },
+    },
+    "fast": {
+        "about": "Screening many candidates: r2SCAN-3c + PBE0/pcSseg-1 (double-zeta shielding basis).",
+        "settings": {
+            "opt": {"method": "r2SCAN-3c", "basis": "", "aux": ""},
+            "nmr": {"method": "PBE0", "basis": "pcSseg-1", "aux": "AutoAux RIJCOSX"},
+        },
+    },
+    "censo": {
+        "about": "CENSO defaults: r2SCAN-3c geometries + PBE0-D4/def2-TZVP shieldings (H-Rn via def2-ECP).",
+        "settings": {
+            "opt": {"method": "r2SCAN-3c", "basis": "", "aux": ""},
+            "nmr": {"method": "PBE0 D4", "basis": "def2-TZVP", "aux": "def2/J RIJCOSX"},
+        },
+    },
+    "dp4plus": {
+        "about": "DP4+ recommended level: mPW1PW91/6-31+G(d,p) CPCM // B3LYP/6-31G(d).",
+        "settings": {
+            "opt": {"method": "B3LYP", "basis": "6-31G(d)", "aux": "RIJCOSX AutoAux"},
+            "nmr": {"method": "mPW1PW", "basis": "6-31+G(d,p)", "aux": "RIJCOSX AutoAux"},
+        },
+    },
+    "cheshire": {
+        "about": "CHESHIRE: mPW1PW91/6-311+G(2d,p) // B3LYP/6-31+G(d,p), with CHESHIRE chloroform scaling.",
+        "settings": {
+            "opt": {"method": "B3LYP", "basis": "6-31+G(d,p)", "aux": "RIJCOSX AutoAux"},
+            "nmr": {"method": "mPW1PW", "basis": "6-311+G(2d,p)", "aux": "RIJCOSX AutoAux"},
+            "reference": {"scaling": _CHESHIRE_CHCL3},
+        },
+        "scaling_solvent": "chloroform",
+    },
+    "heavy-x2c": {
+        "about": "Iodine/heavy atoms, all-electron scalar X2C: PBE0/x2c-TZVPall-s on every atom.",
+        "settings": {
+            "opt": {"method": "r2SCAN-3c", "basis": "", "aux": ""},
+            "nmr": {"method": "PBE0 X2C", "basis": "x2c-TZVPall-s", "aux": "AutoAux RIJCOSX",
+                    "extra": "%rel\n  PictureChange 1\nend"},
+            "couplings": {"method": "PBE0 X2C", "basis": "pcJ-1", "extra": "%rel\n  PictureChange 1\nend",
+                          "element_basis": {"Br": "x2c-TZVPall-s", "Se": "x2c-TZVPall-s",
+                                            "*heavy": "x2c-TZVPall-s"}},
+        },
+    },
+    "heavy-ecp": {
+        "about": "Iodine/heavy atoms, cheaper: pcSseg-2 on H-Kr, def2-TZVP + def2-ECP on heavier atoms.",
+        "settings": {
+            "opt": {"method": "r2SCAN-3c", "basis": "", "aux": ""},
+            "nmr": {"method": "PBE0", "basis": "pcSseg-2", "aux": "AutoAux RIJCOSX",
+                    "element_basis": {"*heavy": "def2-TZVP"}, "element_ecp": {"*heavy": "def2-ECP"}},
+            "couplings": {"element_basis": {"Br": "def2-TZVP", "Se": "def2-TZVP", "*heavy": "def2-TZVP"},
+                          "element_ecp": {"*heavy": "def2-ECP"}},
+        },
+    },
+}
+
+
+# ================================================================================ benchmark levels
+SHARED_DIRS = {"1_Setup", "2_Conformer_search", "3_Optimization", "5_J_coupling"}
+
+
+def level_aux(basis: str) -> str:
+    b = basis.strip().lower()
+    if not b:
+        return ""
+    return "def2/J RIJCOSX" if b.startswith(("def2", "ma-def2")) else "AutoAux RIJCOSX"
+
+
+def split_level(text: str):
+    if "/" in text:
+        m, b = text.split("/", 1)
+        return m.strip(), b.strip()
+    return text.strip(), ""
+
+
+def level_slug(text: str) -> str:
+    """'B3LYP D3BJ / def2-SVP' -> 'B3LYP-D3BJ_def2-SVP';  'mPW1PW / 6-311+G(2d,p)' -> 'mPW1PW_6-311+G2dp'"""
+    m, b = split_level(text)
+    clean = lambda t: re.sub(r"[^A-Za-z0-9+.-]", "", t.replace(" ", "-").replace("*", "s"))
+    return clean(m) + ("_" + clean(b) if b else "")
+
+
+def benchmark_mode(cfg) -> bool:
+    lv = cfg.get("levels") or {}
+    return len(lv.get("opt") or []) > 1 or len(lv.get("nmr") or []) > 1 or \
+        (bool(lv.get("opt")) and bool(lv.get("nmr")) and bool(lv.get("force")))
+
+
+def combinations(cfg) -> list:
+    """Every molecule x level combination: dicts with name (folder of its NMR results, relative to WORKING_DIR),
+    shared (folder of conformers/optimisations/J), spec, cfg, group (molecules compared with each other)."""
+    out = []
+    if not benchmark_mode(cfg):
+        for n, spec in cfg["molecules"].items():
+            out.append({"name": n, "shared": n, "spec": spec, "cfg": cfg, "group": (_solvent_of(cfg, spec), ""),
+                        "level": ""})
+        return out
+    lv = cfg["levels"]
+    opts = lv.get("opt") or [cfg["opt"]["method"] + (" / " + cfg["opt"]["basis"] if cfg["opt"]["basis"] else "")]
+    nmrs = lv.get("nmr") or [cfg["nmr"]["method"] + (" / " + cfg["nmr"]["basis"] if cfg["nmr"]["basis"] else "")]
+    for n, spec in cfg["base_molecules"].items():
+        solvs = spec.get("solvent", cfg["solvent"]) if isinstance(spec, dict) else cfg["solvent"]
+        solvs = list(solvs) if isinstance(solvs, (list, tuple)) else [solvs]
+        for sv in solvs:
+            one = dict(spec, solvent=sv) if isinstance(spec, dict) else {"smiles": spec, "solvent": sv}
+            if isinstance(one.get("solvent_xtb"), dict):
+                one["solvent_xtb"] = one["solvent_xtb"].get(sv, sv)
+            for o in opts:
+                for nm in nmrs:
+                    c = copy.deepcopy(cfg)
+                    om, ob = split_level(o)
+                    c["opt"].update(method=om, basis=ob, aux=level_aux(ob))
+                    nm_m, nm_b = split_level(nm)
+                    c["nmr"].update(method=nm_m, basis=nm_b, aux=level_aux(nm_b))
+                    shared = f"{n}/{sv or 'gas'}/{level_slug(o)}"
+                    lvl = f"{level_slug(o)} // {level_slug(nm)}"
+                    out.append({"name": f"{shared}/NMR_{level_slug(nm)}", "shared": shared, "spec": one, "cfg": c,
+                                "group": (sv or "", lvl), "level": lvl, "molecule": n, "opt_level": o,
+                                "nmr_level": nm})
+    return out
+
+
+# ================================================================================ configuration
+def _merge(base: dict, over: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (over or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict) and k != "molecules":
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def build_config() -> dict:
+    """Turn the USER SETTINGS variables into one config dict and check them."""
+    here = Path(__file__).resolve().parent
+    wd = Path(WORKING_DIR).expanduser() if WORKING_DIR.strip() else here / "smiles2nmr_work"
+    if not wd.is_absolute():
+        wd = here / wd          # a relative path counts from this script's folder, never from VS Code's
+    exp_csv = None
+    if EXPERIMENTAL_CSV:
+        exp_csv = Path(EXPERIMENTAL_CSV).expanduser()
+        exp_csv = exp_csv if exp_csv.is_absolute() else here / exp_csv
+    cfg = {
+        "workdir": str(wd.resolve()),
+        "molecules": copy.deepcopy(MOLECULES),
+        "charge": CHARGE,
+        "multiplicity": MULTIPLICITY,
+        "solvent": SOLVENT,
+        "solvent_xtb": SOLVENT_XTB,
+        "solvation": globals().get("SOLVATION", "cpcm"),
+        "temperature": TEMPERATURE,
+        "orca": {"command": ORCA_PATH, "nprocs": 1, "maxcore": int(MAXCORE),
+                 "parallel_jobs": max(1, int(MAX_PARALLEL_JOBS))},
+        "conformers": copy.deepcopy(CONFORMERS),
+        "opt": copy.deepcopy(OPT),
+        "nmr": copy.deepcopy(NMR),
+        "couplings": copy.deepcopy(COUPLINGS),
+        "averaging": copy.deepcopy(AVERAGING),
+        "reference": copy.deepcopy(REFERENCE),
+        "heavy_atoms": copy.deepcopy(HEAVY_ATOMS),
+        "validate_basis": VALIDATE_BASIS,
+        "experimental": str(exp_csv) if exp_csv else None,
+        "spectra": copy.deepcopy(globals().get("SPECTRA", {"enabled": False})),
+        "levels": copy.deepcopy(globals().get("LEVELS", {"opt": [], "nmr": []})),
+    }
+    if PRESET:
+        if PRESET not in PRESETS:
+            raise ValueError(f"Unknown PRESET {PRESET!r}; choose from {sorted(PRESETS)}")
+        cfg = _merge(cfg, PRESETS[PRESET]["settings"])
+        ps = PRESETS[PRESET].get("scaling_solvent")
+        if ps and (cfg["solvent"] or "").lower() not in (ps, "chcl3") and not REFERENCE.get("scaling"):
+            log(f"WARNING: preset {PRESET} scaling factors are for {ps}; they are dropped because "
+                f"SOLVENT is {cfg['solvent']!r}.")
+            cfg["reference"]["scaling"] = {}
+    if not cfg["molecules"]:
+        raise ValueError("MOLECULES is empty: add at least one  name: SMILES  entry.")
+    for n, spec in cfg["molecules"].items():
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", n):
+            raise ValueError(f"Molecule name {n!r}: use only letters, digits, _ . - (it becomes a folder name)")
+        if isinstance(spec, dict):
+            bad = set(spec) - {"smiles", "solvent", "solvent_xtb", "charge", "multiplicity"}
+            if "smiles" not in spec or bad:
+                raise ValueError(f"MOLECULES[{n!r}]: needs 'smiles'; allowed keys smiles/solvent/solvent_xtb/"
+                                 f"charge/multiplicity (got {sorted(spec)})")
+        elif not isinstance(spec, str):
+            raise ValueError(f"MOLECULES[{n!r}] must be a SMILES string or a dict")
+    if cfg["solvent_xtb"] is None:
+        cfg["solvent_xtb"] = cfg["solvent"] or ""
+    if str(cfg["solvation"]).lower() not in ("cpcm", "smd"):
+        raise ValueError(f"SOLVATION must be 'cpcm' or 'smd', not {cfg['solvation']!r}")
+    bad = [el for el in cfg["nmr"]["nuclei"] if el not in REF_COMPOUNDS]
+    if bad:
+        raise ValueError(f"NMR['nuclei']: no reference compound known for {bad}; use any of {sorted(REF_COMPOUNDS)}")
+    cfg["base_molecules"] = copy.deepcopy(cfg["molecules"])
+    # a list of solvents -> one copy of the molecule per solvent, named <name>_<solvent>
+    expanded = {}
+    for n, spec in cfg["molecules"].items():
+        solv = spec.get("solvent") if isinstance(spec, dict) else None
+        if isinstance(solv, (list, tuple)):
+            if not solv:
+                raise ValueError(f"MOLECULES[{n!r}]: the solvent list is empty")
+            for sv in solv:
+                one = dict(spec, solvent=sv)
+                if isinstance(spec.get("solvent_xtb"), dict):
+                    one["solvent_xtb"] = spec["solvent_xtb"].get(sv, sv)
+                key = n if len(solv) == 1 else f"{n}_{sv or 'gas'}"
+                if not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
+                    raise ValueError(f"Solvent name {sv!r} cannot be part of a folder name")
+                if key in expanded or key in cfg["molecules"] and key != n:
+                    raise ValueError(f"Two molecules would be called {key}")
+                expanded[key] = one
+        else:
+            expanded[n] = spec
+    cfg["molecules"] = expanded
+    return cfg
+
+
+def preflight(cfg: dict) -> None:
+    """Fail early, before any ORCA job, on the usual Windows setup problems."""
+    try:
+        Path(cfg["workdir"]).mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise FileNotFoundError(f"WORKING_DIR could not be created: {cfg['workdir']}\n  ({e})\n"
+                                f"  Check the drive letter and folder name in WORKING_DIR.")
+    orca = Path(cfg["orca"]["command"])
+    if not orca.is_file():
+        raise FileNotFoundError(f"ORCA_PATH does not point to a file: {orca}\n"
+                                f"  Set ORCA_PATH to the full path of orca.exe.")
+    if cfg["conformers"]["method"] == "goat" and "XTB" in cfg["conformers"]["goat_keywords"].upper() \
+            and "NATIVE" not in cfg["conformers"]["goat_keywords"].upper():
+        if not any(orca.parent.glob("otool_xtb*")):
+            raise FileNotFoundError(
+                f"GOAT needs xtb, but there is no otool_xtb(.exe) in {orca.parent}.\n"
+                f"  Download xtb 6.7.1+ (github.com/grimme-lab/xtb/releases), copy bin\\xtb.exe into\n"
+                f"  {orca.parent} and rename it otool_xtb.exe.  Or set CONFORMERS['method'] = 'rdkit'.")
+    exp = cfg["experimental"]
+    if exp and not Path(exp).is_file():
+        raise FileNotFoundError(f"EXPERIMENTAL_CSV not found: {exp}")
+
+
+# ================================================================================ basis coverage
+_PT = Chem.GetPeriodicTable()
+
+# (regex on lower-cased basis name, (zmin, zmax), confirmed?, note)
+COVERAGE = [
+    (r"^(aug-)?pcs?seg-[0-4]$", (1, 36), True, "Jensen pc(S)seg-n: H-Kr"),
+    (r"^(aug-)?pcj-[0-4]$", (1, 18), True, "Jensen pcJ-n: H-Ar (Basis Set Exchange)"),
+    (r"^(ma-)?def2-", (1, 86), True, "Karlsruhe def2: H-Rn; Rb-Rn use def2-ECP automatically"),
+    (r"^x2c-.*all(-s)?$", (1, 86), False, "Weigend x2c-*all(-s): H-Rn, all-electron, for X2C"),
+    (r"^6-31", (1, 30), False, "Pople 6-31G family: about H-Zn in ORCA"),
+    (r"^6-311", (1, 36), False, "Pople 6-311G family: about H-Kr (no iodine)"),
+    (r"^(aug-)?cc-p(w?c)?v[dtq5]z$", (1, 36), False, "Dunning cc-pVnZ: H-Kr (heavier need -PP)"),
+    (r"^(aug-)?pecs?-[12]$", (1, 36), False, "pecS-n: second/third-row organic elements"),
+]
+COMPOSITE = {"r2scan-3c": (1, 86), "b97-3c": (1, 86), "pbeh-3c": (1, 86), "hf-3c": (1, 86),
+             "wb97x-3c": (1, 86), "b3lyp-3c": (1, 86)}
+
+
+def z(sym: str) -> int:
+    return _PT.GetAtomicNumber(sym)
+
+
+def per_element(table: dict, el: str):
+    """Per-element setting; the key "*heavy" applies to every element beyond Kr."""
+    if el in table:
+        return table[el]
+    if "*heavy" in table and z(el) > 36:
+        return table["*heavy"]
+    return None
+
+
+def coverage(basis: str):
+    b = basis.strip().lower()
+    for pat, rng, confirmed, note in COVERAGE:
+        if re.search(pat, b):
+            return rng, confirmed, note
+    return None
+
+
+def check_stage(stage: str, sec: dict, elements) -> list:
+    errors = []
+    els = sorted(set(elements), key=z)
+    method = (sec.get("method") or "").strip().lower()
+    basis = (sec.get("basis") or "").strip()
+    override = {e for e in elements if per_element(sec.get("element_basis", {}), e)}
+    if method in COMPOSITE:
+        if basis:
+            log(f"  WARNING {stage}: {sec['method']} is a composite method with its own basis; "
+                f"basis '{basis}' will conflict or be ignored.")
+        lo, hi = COMPOSITE[method]
+        bad = [e for e in els if not lo <= z(e) <= hi and e not in override]
+        if bad:
+            errors.append(f"{stage}: {sec['method']} is not parameterised for {bad}")
+        return errors
+    if not basis:
+        log(f"  WARNING {stage}: no basis set given (method '{sec.get('method')}').")
+        return errors
+    cov = coverage(basis)
+    if cov is None:
+        log(f"  note {stage}: element coverage of '{basis}' is unknown to this script; ORCA will stop if "
+            f"an element is missing.")
+        return errors
+    (lo, hi), confirmed, note = cov
+    bad = [e for e in els if not lo <= z(e) <= hi and e not in override]
+    if bad:
+        msg = (f"{stage}: basis '{basis}' has no functions for {bad} ({note}). Give them a basis with "
+               f"{stage.upper()}['element_basis'] (plus element_ecp or a relativistic method), "
+               f"or use PRESET = 'heavy-x2c' / 'heavy-ecp'.")
+        if confirmed:
+            errors.append(msg)
+        else:
+            log("  WARNING " + msg + " (coverage not confirmed, continuing)")
+    heavy = [e for e in els if z(e) > 36]
+    if stage == "nmr" and heavy and basis.lower().startswith(("def2", "ma-def2")) and not override:
+        log(f"  NOTE nmr: {heavy} will get def2-ECP. Shieldings of the ECP atoms themselves are not "
+            f"meaningful, and their neighbours miss spin-orbit (HALA) effects.")
+    return errors
+
+
+# ================================================================================ ORCA inputs
+def _header(keywords: str, nprocs: int, maxcore: int) -> str:
+    """Input header. Jobs are serial (nprocs is always 1), so no %pal block and no MPI."""
+    pal = f"%pal nprocs {nprocs} end\n" if nprocs > 1 else ""
+    return f"! {keywords}\n{pal}%maxcore {maxcore}\n"
+
+
+def goat_input(cfg: dict, charge: int, mult: int, xyz_name: str) -> str:
+    c = cfg["conformers"]
+    kw = c["goat_keywords"]
+    if cfg["solvent_xtb"]:
+        kw += f" ALPB({cfg['solvent_xtb']})"
+    s = _header(kw, cfg["orca"]["nprocs"], cfg["orca"]["maxcore"])
+    if c["goat_block"].strip():
+        s += "%goat\n" + "\n".join("  " + l.strip() for l in c["goat_block"].strip().splitlines()) + "\nend\n"
+    return s + f"* xyzfile {charge} {mult} {xyz_name}\n"
+
+
+def basis_block(sec: dict, elements) -> str:
+    lines = []
+    for el in sorted(set(elements)):
+        gto = per_element(sec.get("element_basis", {}), el)
+        ecp = per_element(sec.get("element_ecp", {}), el)
+        if gto:
+            lines.append(f'  NewGTO {el} "{gto}" end')
+        if ecp:
+            lines.append(f'  NewECP {el} "{ecp}" end')
+    return "%basis\n" + "\n".join(lines) + "\nend\n" if lines else ""
+
+
+def _dft_input(cfg, section, charge, mult, xyz_name, extra_block="", elements=()) -> str:
+    sec = cfg[section]
+    kw = " ".join(x for x in (sec["method"], sec["basis"], sec["aux"], sec["keywords"]) if x and x.strip())
+    if cfg["solvent"]:
+        model = "SMD" if str(cfg.get("solvation", "cpcm")).lower() == "smd" else "CPCM"
+        kw += f" {model}({cfg['solvent']})"
+    s = _header(kw, cfg["orca"]["nprocs"], cfg["orca"]["maxcore"])
+    s += basis_block(sec, elements)
+    if sec["extra"].strip():
+        s += sec["extra"].strip() + "\n"
+    s += f"* xyzfile {charge} {mult} {xyz_name}\n"
+    # ORCA 6 reads %eprnmr only AFTER the coordinates ("nuclear properties are requested but no
+    # coordinates have been read" otherwise), so the NMR / coupling block goes last.
+    return s + extra_block
+
+
+def opt_input(cfg, charge, mult, xyz_name, elements=()):
+    return _dft_input(cfg, "opt", charge, mult, xyz_name, elements=elements)
+
+
+def _present(nuclei, elements):
+    """The requested nuclei that the molecule has (all of them if the elements are not known)."""
+    have = [el for el in nuclei if not elements or el in set(elements)]
+    return have or list(nuclei)
+
+
+def nmr_input(cfg, charge, mult, xyz_name, elements=()):
+    block = "%eprnmr\n" + "".join(f"  Nuclei = all {el} {{ shift }}\n"
+                                  for el in _present(cfg["nmr"]["nuclei"], elements)) + "end\n"
+    return _dft_input(cfg, "nmr", charge, mult, xyz_name, block, elements)
+
+
+def j_input(cfg, charge, mult, xyz_name, elements=()):
+    c = cfg["couplings"]
+    block = "%eprnmr\n" + "".join(f"  Nuclei = all {el} {{ {c['terms']} }}\n" for el in _present(c["nuclei"], elements))
+    block += f"  SpinSpinRThresh {c['r_thresh']}\nend\n"
+    return _dft_input(cfg, "couplings", charge, mult, xyz_name, block, elements)
+
+
+# ================================================================================ ORCA outputs
+def terminated_normally(out: Path) -> bool:
+    if not out.exists():
+        return False
+    with open(out, "rb") as fh:
+        fh.seek(0, 2)
+        size = fh.tell()
+        fh.seek(max(0, size - 20000))
+        tail = fh.read().decode(errors="replace")
+    return NORMAL_END in tail
+
+
+def read_multixyz(path: Path):
+    """Multi-structure xyz -> list of (comment_float_or_None, symbols, coords)."""
+    lines = Path(path).read_text(errors="replace").splitlines()
+    out, i = [], 0
+    while i < len(lines):
+        if not lines[i].strip():
+            i += 1
+            continue
+        n = int(lines[i].split()[0])
+        comment = lines[i + 1]
+        m = re.search(r"[-+]?\d+\.\d+(?:[eE][-+]?\d+)?", comment)
+        e = float(m.group()) if m else None
+        syms, xyz = [], []
+        for l in lines[i + 2: i + 2 + n]:
+            p = l.split()
+            syms.append(p[0])
+            xyz.append([float(v) for v in p[1:4]])
+        out.append((e, syms, np.array(xyz)))
+        i += 2 + n
+    return out
+
+
+_FSPE = re.compile(r"FINAL SINGLE POINT ENERGY\s+(-?\d+\.\d+)")
+_GIBBS = re.compile(r"Final Gibbs free energy\s+\.+\s+(-?\d+\.\d+)")
+_IMAG = re.compile(r"^\s*\d+:\s+(-\d+\.\d+)\s+cm\*\*-1", re.M)
+
+
+def parse_energies(out: Path) -> dict:
+    text = Path(out).read_text(errors="replace")
+    e = _FSPE.findall(text)
+    g = _GIBBS.findall(text)
+    imag = []
+    k = text.rfind("VIBRATIONAL FREQUENCIES")
+    if k >= 0:
+        block = text[k: k + 200000]
+        stop = block.find("NORMAL MODES")
+        imag = [float(v) for v in _IMAG.findall(block[: stop if stop > 0 else None])]
+    return {"electronic": float(e[-1]) if e else None, "gibbs": float(g[-1]) if g else None, "imaginary": imag}
+
+
+def parse_shieldings(out: Path, n_atoms: int) -> np.ndarray:
+    """Isotropic shieldings (ppm) from the last CHEMICAL SHIELDING SUMMARY table (NaN = not computed)."""
+    lines = Path(out).read_text(errors="replace").splitlines()
+    start = None
+    for i, l in enumerate(lines):
+        if "CHEMICAL SHIELDING SUMMARY" in l:
+            start = i
+    if start is None:
+        raise ValueError(f"No CHEMICAL SHIELDING SUMMARY in {out}")
+    sig = np.full(n_atoms, np.nan)
+    row = re.compile(r"^\s*(\d+)\s+([A-Za-z]{1,2})\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)")
+    seen = False
+    for l in lines[start + 1:]:
+        m = row.match(l)
+        if m:
+            sig[int(m.group(1))] = float(m.group(3))
+            seen = True
+        elif seen and (not l.strip() or not l.strip().startswith("-")):
+            break
+    if not seen:
+        raise ValueError(f"Shielding table in {out} is empty")
+    return sig
+
+
+_PAIR = re.compile(r"NUCLEUS\s+A\s*=\s*([A-Za-z]{1,2})\s*(\d+)\s+NUCLEUS\s+B\s*=\s*([A-Za-z]{1,2})\s*(\d+)")
+_ISO = re.compile(r"iso\w*\s*[=:]?\s*(-?\d+\.\d+)", re.I)
+
+
+def parse_couplings(out: Path, n_atoms: int) -> np.ndarray:
+    """Isotropic J (Hz) as a symmetric matrix (NaN = not computed). Reads the per-pair blocks
+    'NUCLEUS A = H 4 NUCLEUS B = H 5' and the 'Total ... iso=' line. Not yet checked on a real
+    ORCA 6.1 output: use ACTION = "parse" on one first."""
+    lines = Path(out).read_text(errors="replace").splitlines()
+    J = np.full((n_atoms, n_atoms), np.nan)
+    starts = [(k, _PAIR.search(l)) for k, l in enumerate(lines) if _PAIR.search(l)]
+    if not starts:
+        raise ValueError(f"No 'NUCLEUS A = ... NUCLEUS B = ...' coupling blocks in {out}")
+    for idx, (k, m) in enumerate(starts):
+        end = starts[idx + 1][0] if idx + 1 < len(starts) else min(len(lines), k + 80)
+        block = lines[k + 1:end]
+        val = None
+        for l in block:
+            if "total" in l.lower() and _ISO.search(l):
+                val = float(_ISO.search(l).group(1))
+        if val is None:
+            for l in block:
+                if _ISO.search(l):
+                    val = float(_ISO.search(l).group(1))
+                    break
+        if val is not None:
+            a, b = int(m.group(2)), int(m.group(4))
+            J[a, b] = J[b, a] = val
+    return J
+
+
+# ================================================================================ running ORCA
+_RUNNING = {}                 # Popen -> {"label", "job", "start", "warned"}
+_RUNNING_LOCK = threading.Lock()
+_STOP_MONITOR = threading.Event()
+_ABORT = threading.Event()    # set on Ctrl+C: no new ORCA job starts
+_MONITOR_TICK = 30            # seconds between checks
+_BAR_TICK = 3                 # seconds between redraws of the progress line
+
+
+def _quiet_windows_errors() -> None:
+    """On Windows, a program that crashes or misses a DLL normally opens an error dialog and waits,
+    with 0 % CPU, until someone clicks it, which can be hidden behind VS Code. This turns those
+    dialogs off for ORCA and everything it starts (the setting is inherited), so a crash becomes a
+    failed job instead of a frozen run."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX = 0x0001, 0x0002, 0x8000
+            ctypes.windll.kernel32.SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX
+                                                | SEM_NOOPENFILEERRORBOX)
+        except Exception:
+            pass
+
+
+def _kill_tree(proc) -> None:
+    """Stop ORCA and every program it started."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def kill_all_running() -> None:
+    with _RUNNING_LOCK:
+        procs = list(_RUNNING)
+    for p in procs:
+        _kill_tree(p)
+
+
+def _ram():
+    """(total GB, free GB) of physical memory, or None."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class MEMSTAT(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            st = MEMSTAT()
+            st.dwLength = ctypes.sizeof(MEMSTAT)
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st))
+            return st.ullTotalPhys / 1e9, st.ullAvailPhys / 1e9
+        page = os.sysconf("SC_PAGE_SIZE")
+        return os.sysconf("SC_PHYS_PAGES") * page / 1e9, os.sysconf("SC_AVPHYS_PAGES") * page / 1e9
+    except Exception:
+        return None
+
+
+def _last_change(job: Path) -> float:
+    """Newest modification time of any file in the job folder (ORCA writes several)."""
+    t = 0.0
+    try:
+        for f in job.iterdir():
+            try:
+                t = max(t, f.stat().st_mtime)
+            except OSError:
+                pass
+    except OSError:
+        pass
+    return t
+
+
+# ---- progress tracking -----------------------------------------------------------------------------
+_PROGRESS = {}                 # molecule name -> {"stage", "done", "total", "state", "per_stage": {}}
+_PROGRESS_LOCK = threading.Lock()
+_STAGE_WEIGHT = {"conf": 0.10, "goat": 0.10, "opt": 0.50, "nmr": 0.25, "j": 0.15}
+_STAGE_LABEL = {"conf": "Conformer search", "goat": "Conformer search", "opt": "Optimization", "nmr": "NMR",
+                "j": "J-coupling"}
+_RUN_START = [time.time()]
+
+
+def progress_init(names, couplings_for) -> None:
+    with _PROGRESS_LOCK:
+        _PROGRESS.clear()
+        for n in names:
+            _PROGRESS[n] = {"stage": "conf", "done": 0, "total": 0, "state": "waiting", "per_stage": {},
+                            "j": couplings_for.get(n, False)}
+
+
+def progress_stage(name: str, stage: str, done: int, total: int) -> None:
+    with _PROGRESS_LOCK:
+        p = _PROGRESS.get(name)
+        if p is not None:
+            p.update(stage=stage, done=done, total=total, state="running")
+            p["per_stage"][stage] = [done, total]
+
+
+def progress_job_done(name: str, stage: str) -> None:
+    with _PROGRESS_LOCK:
+        p = _PROGRESS.get(name)
+        if p is not None and stage in p["per_stage"]:
+            p["per_stage"][stage][0] += 1
+            if p["stage"] == stage:
+                p["done"] = p["per_stage"][stage][0]
+
+
+def progress_state(name: str, state: str) -> None:
+    with _PROGRESS_LOCK:
+        if name in _PROGRESS:
+            _PROGRESS[name]["state"] = state
+
+
+def _fraction(p) -> float:
+    """0..1 for one molecule: finished stages count fully, the current one by jobs done."""
+    if p["state"] == "finished":
+        return 1.0
+    order = ["conf", "opt", "nmr"] + (["j"] if p["j"] else [])
+    weights = {k: _STAGE_WEIGHT[k] for k in order}
+    tot = sum(weights.values())
+    cur = "conf" if p["stage"] == "goat" else p["stage"]
+    f = 0.0
+    for k in order:
+        if k == cur:
+            d, t = p["per_stage"].get(p["stage"], [0, 0])
+            f += weights[k] * (d / t if t else 0)
+            break
+        f += weights[k]
+    return min(1.0, f / tot)
+
+
+def _hms(sec: float) -> str:
+    sec = int(max(0, sec))
+    h, m = sec // 3600, sec % 3600 // 60
+    return f"{h}h{m:02d}m" if h else f"{m}m{sec % 60:02d}s"
+
+
+def _bar(f: float, width: int = 20) -> str:
+    n = int(round(f * width))
+    return "[" + "#" * n + "-" * (width - n) + "]"
+
+
+def _overall():
+    with _PROGRESS_LOCK:
+        items = [(n, dict(p, per_stage={k: list(v) for k, v in p["per_stage"].items()})) for n, p in _PROGRESS.items()]
+    if not items:
+        return 0.0, items
+    return sum(_fraction(p) for _, p in items) / len(items), items
+
+
+def _activity(out: Path) -> str:
+    """What a running ORCA job is doing now, from the end of its .out file."""
+    try:
+        tail = _tail(out, 40000)
+    except OSError:
+        return "starting"
+    marks = [
+        (r"GEOMETRY OPTIMIZATION CYCLE\s+(\d+)", lambda m: f"Optimization cycle {m.group(1)}"),
+        (r"ORCA SCF HESSIAN|SCF HESSIAN", lambda m: "frequencies (Hessian)"),
+        (r"VIBRATIONAL FREQUENCIES", lambda m: "frequencies done, thermochemistry"),
+        (r"THERMOCHEMISTRY", lambda m: "thermochemistry"),
+        (r"EPR/NMR|CHEMICAL SHIELDING|SPIN-SPIN COUPLING", lambda m: "NMR property step"),
+        (r"SCF ITERATIONS", lambda m: "SCF"),
+        (r"GOAT|Global geometry optimization", lambda m: "GOAT conformer search"),
+        (r"STARTING OPTIMIZATION", lambda m: "Optimization starting"),
+    ]
+    best, text = -1, "starting"
+    for pat, fmt in marks:
+        for m in re.finditer(pat, tail):
+            if m.start() > best:
+                best, text = m.start(), fmt(m)
+    it = re.findall(r"^\s*(\d+)\s+-?\d+\.\d+\s+-?\d", tail[best:] if best >= 0 else tail, re.M)
+    if text == "SCF" and it:
+        text = f"SCF iteration {it[-1]}"
+    cyc = re.findall(r"GEOMETRY OPTIMIZATION CYCLE\s+(\d+)", tail)
+    if cyc and text.startswith("SCF"):
+        text = f"Optimization cycle {cyc[-1]}, {text}"
+    return text
+
+
+def _status_line() -> str:
+    f, items = _overall()
+    el = time.time() - _RUN_START[0]
+    eta = f" ~{_hms(el * (1 - f) / f)} left" if 0.03 < f < 1 else ""
+    parts = []
+    for n, p in items:
+        n = "TMS" if n.startswith("TMS-reference") else n
+        if p["state"] == "finished":
+            parts.append(f"{n} done")
+        elif p["state"] == "failed":
+            parts.append(f"{n} STOPPED")
+        elif p["total"]:
+            parts.append(f"{n} {_STAGE_LABEL.get(p['stage'], p['stage'])} {p['done']}/{p['total']}")
+        else:
+            parts.append(f"{n} {p['state']}")
+    with _RUNNING_LOCK:
+        nrun = len(_RUNNING)
+    return (f"{_bar(f)} {100 * f:3.0f}%  {_hms(el)} elapsed,{eta} | {nrun} ORCA job(s) running | "
+            + " | ".join(parts))
+
+
+def _status_block() -> str:
+    f, items = _overall()
+    now = time.time()
+    ram = _ram()
+    L = [f"---- [{datetime.datetime.now():%H:%M}] progress {100 * f:.0f}%  {_bar(f, 30)}  "
+         f"elapsed {_hms(now - _RUN_START[0])}" + (f", free RAM {ram[1]:.1f} of {ram[0]:.1f} GB" if ram else "")]
+    for n, p in items:
+        stages = []
+        for k in ("goat", "opt", "nmr", "j"):
+            if k in p["per_stage"]:
+                d, t = p["per_stage"][k]
+                stages.append(f"{_STAGE_LABEL[k]} {d}/{t}")
+        L.append(f"     {n:<22s} {_bar(_fraction(p), 15)} {p['state']:<9s} " + ", ".join(stages))
+    with _RUNNING_LOCK:
+        items_run = list(_RUNNING.values())
+    if items_run:
+        L.append("     running now:")
+        for info in items_run:
+            L.append(f"       {info['label']:<40s} {_hms(now - info['start']):>7s}  "
+                     f"{_activity(info['job'] / (info['name'] + '.out')):<32s} "
+                     f"(output changed {_hms(now - _last_change(info['job']))} ago)")
+    if ram and ram[1] < 0.1 * ram[0]:
+        L.append("     LOW RAM: Windows is swapping to disk, which makes ORCA crawl at ~0 % CPU. "
+                 "Lower MAX_PARALLEL_JOBS or MAXCORE.")
+    return "\n".join(L)
+
+
+def _monitor() -> None:
+    """Background watcher: status lines, stall warnings, optional stall kill."""
+    last_status = time.time()
+    last_tick = last_plain = 0.0
+    while not _STOP_MONITOR.wait(_BAR_TICK):
+        if time.time() - last_tick < _MONITOR_TICK and not globals().get("SHOW_PROGRESS_BAR", False):
+            continue
+        last_tick = time.time()
+        now = time.time()
+        with _RUNNING_LOCK:
+            items = list(_RUNNING.items())
+        for proc, info in items:
+            idle = (now - _last_change(info["job"])) / 60
+            if STALL_WARNING_MINUTES and idle >= STALL_WARNING_MINUTES and not info["warned"]:
+                info["warned"] = True
+                log(f"  WARNING {info['label']}: no file in its folder has changed for {idle:.0f} min. "
+                    f"If orca*.exe shows 0 % CPU in Task Manager, the job is stuck (see the guide).")
+            if STALL_KILL_MINUTES and idle >= STALL_KILL_MINUTES:
+                log(f"  STOPPING {info['label']}: nothing changed for {idle:.0f} min (STALL_KILL_MINUTES).")
+                info["killed"] = True
+                _kill_tree(proc)
+        if STATUS_EVERY_MINUTES and now - last_status >= STATUS_EVERY_MINUTES * 60:
+            last_status = now
+            log(_status_block())
+        if globals().get("SHOW_PROGRESS_BAR", False):
+            if sys.stdout.isatty():
+                with _LOG_LOCK:
+                    _BAR["text"] = _status_line()
+                    _bar_clear()
+                    _bar_draw()
+            elif now - last_plain >= 60:          # output is not a terminal: a plain line each minute
+                last_plain = now
+                log(_status_line())
+
+
+def _job_owner(cfg, job: Path) -> str:
+    try:
+        return job.parents[1].relative_to(Path(cfg["workdir"])).as_posix()
+    except ValueError:
+        return job.parents[1].name
+
+
+def _run_one(cfg, job: Path, name: str, owner: str = None) -> None:
+    with _ORCA_SLOTS:
+        if _ABORT.is_set():
+            return
+        conf = "" if name == "goat" else f" {job.name}"
+        label = f"{_job_owner(cfg, job)} | {JOB_LABEL.get(name, name)}{conf}"
+        log(f"  START  {label}")
+        t0 = time.time()
+        killed = False
+        with open(job / f"{name}.out", "w") as out:
+            kw = {"start_new_session": True} if os.name != "nt" else {}
+            proc = subprocess.Popen([cfg["orca"]["command"], f"{name}.inp"], cwd=str(job),
+                                    stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, **kw)
+            info = {"label": label, "job": job, "start": t0, "warned": False, "name": name}
+            with _RUNNING_LOCK:
+                _RUNNING[proc] = info
+            try:
+                proc.wait()
+            finally:
+                with _RUNNING_LOCK:
+                    _RUNNING.pop(proc, None)
+            killed = info.get("killed", False)
+        ok = terminated_normally(job / f"{name}.out")
+        progress_job_done(owner or _job_owner(cfg, job), name)
+        state = "done " if ok else ("STOPPED (stalled)" if killed else
+                                    "STOPPED (Ctrl+C)" if _ABORT.is_set() else "FAILED")
+        log(f"  {state} {label}  ({_hms(time.time() - t0)})")
+
+
+def run_jobs(cfg, jobs: list, name: str, owner: str = None) -> list:
+    """Run unfinished jobs (at most MAX_PARALLEL_JOBS ORCA processes at once, across all molecules).
+    Returns the jobs that ended normally."""
+    if _ABORT.is_set():
+        raise RuntimeError("stopped with Ctrl+C")
+    todo = [j for j in jobs if not terminated_normally(j / f"{name}.out")]
+    if jobs:
+        progress_stage(owner or _job_owner(cfg, jobs[0]), name, len(jobs) - len(todo), len(jobs))
+    if todo:
+        with ThreadPoolExecutor(max_workers=len(todo)) as ex:
+            for f in [ex.submit(_run_one, cfg, j, name, owner) for j in todo]:
+                f.result()
+    if _ABORT.is_set():
+        raise RuntimeError("stopped with Ctrl+C")
+    return [j for j in jobs if terminated_normally(j / f"{name}.out")]
+
+
+# ================================================================================ structures (RDKit)
+def mol_from_smiles(smiles: str):
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        raise ValueError(f"RDKit could not parse SMILES: {smiles}")
+    return Chem.AddHs(mol)
+
+
+def embed(mol, seed: int = 42):
+    mol = Chem.Mol(mol)
+    params = AllChem.ETKDGv3()
+    params.randomSeed = seed
+    if AllChem.EmbedMolecule(mol, params) != 0:
+        params.useRandomCoords = True
+        if AllChem.EmbedMolecule(mol, params) != 0:
+            raise RuntimeError("3D embedding failed")
+    if AllChem.MMFFHasAllMoleculeParams(mol):
+        AllChem.MMFFOptimizeMolecule(mol, maxIters=2000)
+    else:
+        AllChem.UFFOptimizeMolecule(mol, maxIters=2000)
+    return mol
+
+
+def rdkit_conformers(mol, n: int, prune: float, window: float, seed: int):
+    mol = Chem.Mol(mol)
+    params = AllChem.ETKDGv3()
+    params.randomSeed = seed
+    params.pruneRmsThresh = prune
+    cids = list(AllChem.EmbedMultipleConfs(mol, numConfs=n, params=params))
+    if AllChem.MMFFHasAllMoleculeParams(mol):
+        res = AllChem.MMFFOptimizeMoleculeConfs(mol, maxIters=5000)
+    else:
+        res = AllChem.UFFOptimizeMoleculeConfs(mol, maxIters=5000)
+    out = [(e, mol.GetConformer(cid).GetPositions()) for cid, (_, e) in zip(cids, res)]
+    out.sort(key=lambda t: t[0])
+    emin = out[0][0]
+    return [(e, xyz) for e, xyz in out if e - emin <= window]
+
+
+def symbols(mol) -> list:
+    return [a.GetSymbol() for a in mol.GetAtoms()]
+
+
+def write_xyz(path: Path, syms, coords, comment: str = "") -> None:
+    with open(path, "w") as fh:
+        fh.write(f"{len(syms)}\n{comment}\n")
+        for s, (x, y, zz) in zip(syms, coords):
+            fh.write(f"{s:2s} {x:14.8f} {y:14.8f} {zz:14.8f}\n")
+
+
+def attached_heavy(mol, idx: int):
+    a = mol.GetAtomWithIdx(idx)
+    if a.GetSymbol() != "H":
+        return None
+    nb = [n.GetIdx() for n in a.GetNeighbors()]
+    return nb[0] if nb else None
+
+
+def hybrid_label(mol, idx: int) -> str:
+    """sp2/sp3 label used by DP4+ (for H: hybridisation of the atom it sits on)."""
+    a = mol.GetAtomWithIdx(idx)
+    if a.GetSymbol() == "H":
+        h = attached_heavy(mol, idx)
+        if h is None:
+            return "sp3"
+        a = mol.GetAtomWithIdx(h)
+    if a.GetHybridization() in (Chem.HybridizationType.SP2, Chem.HybridizationType.SP) or a.GetIsAromatic():
+        return "sp2"
+    return "sp3"
+
+
+def equivalence_groups(mol, mode: str, extra=None) -> list:
+    n = mol.GetNumAtoms()
+    groups = []
+    if mode == "topological":
+        ranks = list(Chem.CanonicalRankAtoms(mol, breakTies=False))
+        by = {}
+        for i, r in enumerate(ranks):
+            by.setdefault(r, set()).add(i)
+        groups = [g for g in by.values() if len(g) > 1]
+    elif mode in ("methyl", "none"):
+        if mode == "methyl":
+            for a in mol.GetAtoms():
+                hs = [nb.GetIdx() for nb in a.GetNeighbors() if nb.GetSymbol() == "H"]
+                if a.GetSymbol() == "C" and len(hs) == 3:
+                    groups.append(set(hs))
+    else:
+        raise ValueError(f"Unknown AVERAGING['equivalence']: {mode}")
+    for g in extra or []:
+        g = set(int(i) for i in g)
+        if any(i < 0 or i >= n for i in g):
+            raise ValueError(f"Averaging group {sorted(g)} has an atom number outside 0..{n - 1}")
+        touching = [x for x in groups if x & g]
+        for x in touching:
+            groups.remove(x)
+            g |= x
+        groups.append(g)
+    return sorted([sorted(g) for g in groups])
+
+
+def write_atom_map(mol, groups, out_csv: Path, out_img: Path = None) -> None:
+    gid = {i: k for k, g in enumerate(groups) for i in g}
+    with open(out_csv, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["index", "element", "attached_to", "hybrid", "avg_group"])
+        for a in mol.GetAtoms():
+            i = a.GetIdx()
+            att = attached_heavy(mol, i)
+            w.writerow([i, a.GetSymbol(), "" if att is None else att, hybrid_label(mol, i), gid.get(i, "")])
+    if out_img is not None:
+        try:
+            m2 = Chem.RemoveHs(mol)
+            for a in m2.GetAtoms():
+                a.SetProp("atomNote", str(a.GetIdx()))
+            Draw.MolToFile(m2, str(out_img), size=(600, 450))
+        except Exception:
+            pass
+
+
+def heavy_rmsd(syms, a, b) -> float:
+    mask = np.array([s != "H" for s in syms])
+    if mask.sum() < 3:
+        mask[:] = True
+    P = a[mask] - a[mask].mean(0)
+    Q = b[mask] - b[mask].mean(0)
+    U, S, Vt = np.linalg.svd(P.T @ Q)
+    d = np.sign(np.linalg.det(Vt.T @ U.T))
+    R = Vt.T @ np.diag([1, 1, d]) @ U.T
+    diff = (R @ P.T).T - Q
+    return float(np.sqrt((diff ** 2).sum() / len(P)))
+
+
+def same_connectivity(mol, syms, coords, tol: float = 0.45) -> bool:
+    if list(syms) != symbols(mol):
+        return False
+    n = len(syms)
+    rad = np.array([_PT.GetRcovalent(s) for s in syms])
+    dist = np.linalg.norm(coords[:, None] - coords[None], axis=-1)
+    bonded = dist < (rad[:, None] + rad[None] + tol)
+    np.fill_diagonal(bonded, False)
+    ref = np.zeros((n, n), bool)
+    for b in mol.GetBonds():
+        i, j = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
+        ref[i, j] = ref[j, i] = True
+    return bool((bonded == ref).all())
+
+
+def reorder_to_template(mol, syms, coords):
+    """Coords in SMILES atom order, or None if the bonding changed (e.g. during GOAT)."""
+    coords = np.asarray(coords, float)
+    if same_connectivity(mol, syms, coords):
+        return coords
+    from rdkit.Chem import rdDetermineBonds
+    block = f"{len(syms)}\n\n" + "\n".join(f"{s} {x:.8f} {y:.8f} {zz:.8f}" for s, (x, y, zz) in zip(syms, coords))
+    raw = Chem.MolFromXYZBlock(block)
+    if raw is None:
+        return None
+    try:
+        rdDetermineBonds.DetermineConnectivity(raw)
+    except Exception:
+        return None
+    tmpl = Chem.Mol(mol)
+    for b in tmpl.GetBonds():
+        b.SetBondType(Chem.BondType.SINGLE)
+        b.SetIsAromatic(False)
+    for a in tmpl.GetAtoms():
+        a.SetIsAromatic(False)
+        a.SetFormalCharge(0)
+        a.SetNoImplicit(True)
+    q = Chem.AdjustQueryProperties(tmpl, Chem.AdjustQueryParameters.NoAdjustments())
+    match = raw.GetSubstructMatch(q, useChirality=False)
+    if not match or len(match) != mol.GetNumAtoms() or raw.GetNumBonds() != mol.GetNumBonds():
+        return None
+    return coords[list(match)]
+
+
+def hala_flags(mol, heavy_elements) -> dict:
+    heavy = {a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() in set(heavy_elements)}
+    flags = {}
+    for h in heavy:
+        for nb in mol.GetAtomWithIdx(h).GetNeighbors():
+            flags[nb.GetIdx()] = "alpha"
+    for h in heavy:
+        for nb in mol.GetAtomWithIdx(h).GetNeighbors():
+            for nb2 in nb.GetNeighbors():
+                j = nb2.GetIdx()
+                if j not in heavy and j not in flags:
+                    flags[j] = "beta"
+    return flags
+
+
+def _labelled_key(mol3d, idx: int, mirror: bool) -> str:
+    m = Chem.Mol(mol3d)
+    if mirror:
+        conf = m.GetConformer()
+        for i in range(m.GetNumAtoms()):
+            p = conf.GetAtomPosition(i)
+            conf.SetAtomPosition(i, (-p.x, p.y, p.z))
+    m.GetAtomWithIdx(idx).SetIsotope(99)
+    Chem.AssignStereochemistryFrom3D(m)
+    return Chem.MolToSmiles(m, isomericSmiles=True)
+
+
+def stereo_equivalence_groups(mol3d) -> list:
+    """Homotopic + enantiotopic atoms averaged; diastereotopic kept apart; CH3 protons always averaged."""
+    ranks = list(Chem.CanonicalRankAtoms(mol3d, breakTies=False))
+    by = {}
+    for i, r in enumerate(ranks):
+        by.setdefault(r, []).append(i)
+    groups = []
+    for members in by.values():
+        if len(members) < 2:
+            continue
+        key = {i: _labelled_key(mol3d, i, False) for i in members}
+        mkey = {i: _labelled_key(mol3d, i, True) for i in members}
+        sub = []
+        for i in members:
+            for s in sub:
+                j = s[0]
+                if key[i] == key[j] or key[i] == mkey[j]:
+                    s.append(i)
+                    break
+            else:
+                sub.append([i])
+        groups += [set(s) for s in sub if len(s) > 1]
+    for a in mol3d.GetAtoms():
+        hs = {nb.GetIdx() for nb in a.GetNeighbors() if nb.GetSymbol() == "H"}
+        if a.GetSymbol() == "C" and len(hs) == 3:
+            groups = [g for g in groups if not (g & hs)] + [hs | set().union(*[g for g in groups if g & hs])]
+    return groups
+
+
+def with_coords(mol, coords):
+    m = Chem.Mol(mol)
+    m.RemoveAllConformers()
+    conf = Chem.Conformer(m.GetNumAtoms())
+    for i, (x, y, zz) in enumerate(coords):
+        conf.SetAtomPosition(i, (float(x), float(y), float(zz)))
+    m.AddConformer(conf, assignId=True)
+    return m
+
+
+# ================================================================================ analysis
+def boltzmann_weights(energies_eh, T: float = 298.15) -> np.ndarray:
+    e = (np.asarray(energies_eh, float) - np.min(energies_eh)) * HARTREE_KCAL
+    w = np.exp(-e / (R_KCAL * T))
+    return w / w.sum()
+
+
+def average_groups(values, groups):
+    out = values.copy()
+    for g in groups:
+        out[g] = np.nanmean(values[g])
+    return out
+
+
+def average_pairs(J, groups):
+    """J(A,B) = mean over i in A, j in B (i != j)."""
+    n = J.shape[0]
+    gid = list(range(n))
+    members = {i: [i] for i in range(n)}
+    for g in groups:
+        for i in g:
+            gid[i] = g[0]
+        members[g[0]] = list(g)
+    out = J.copy()
+    reps = sorted(set(gid))
+    for a in reps:
+        for b in reps:
+            vals = [J[i, j] for i in members[a] for j in members[b] if i != j and not np.isnan(J[i, j])]
+            for i in members[a]:
+                for j in members[b]:
+                    if i != j:
+                        out[i, j] = np.mean(vals) if vals else np.nan
+    return out
+
+
+def to_shift_tms(sigma, syms, tms):
+    d = np.full_like(sigma, np.nan)
+    for i, s in enumerate(syms):
+        if tms.get(s) is not None:
+            d[i] = tms[s] - sigma[i]
+    return d
+
+
+def to_shift_scaled(sigma, syms, scaling):
+    """delta = (intercept - sigma) / (-slope)   (CHESHIRE convention)."""
+    d = np.full_like(sigma, np.nan)
+    for i, s in enumerate(syms):
+        p = scaling.get(s)
+        if p:
+            d[i] = (p["intercept"] - sigma[i]) / (-p["slope"])
+    return d
+
+
+def fit_scaling(sigma_calc, delta_exp):
+    slope, intercept = np.polyfit(delta_exp, sigma_calc, 1)
+    return {"slope": float(slope), "intercept": float(intercept)}
+
+
+def read_experimental(path: Path, mol) -> list:
+    rows = []
+    with open(path, newline="") as fh:
+        for r in csv.DictReader(l for l in fh if l.strip() and not l.lstrip().startswith("#")):
+            nuc = r["nucleus"].strip()
+            atoms = []
+            for tok in r["atoms"].split():
+                m = re.fullmatch(r"H@(\d+)", tok)
+                if m:
+                    heavy = mol.GetAtomWithIdx(int(m.group(1)))
+                    hs = [n.GetIdx() for n in heavy.GetNeighbors() if n.GetSymbol() == "H"]
+                    if not hs:
+                        raise ValueError(f"{path}: atom {m.group(1)} has no H")
+                    atoms += hs
+                else:
+                    atoms.append(int(tok))
+            for a in atoms:
+                if mol.GetAtomWithIdx(a).GetSymbol() != nuc:
+                    raise ValueError(f"{path}: atom {a} is {mol.GetAtomWithIdx(a).GetSymbol()}, not {nuc}")
+            label = (r.get("label") or "").strip() or r["atoms"].strip()
+            rows.append({"nucleus": nuc, "atoms": atoms, "exp": float(r["shift"]), "label": label})
+    return rows
+
+
+def error_stats(calc, exp) -> dict:
+    err = np.asarray(calc) - np.asarray(exp)
+    return {"n": len(err), "MAE": float(np.mean(np.abs(err))), "MaxErr": float(np.max(np.abs(err))),
+            "RMSD": float(np.sqrt(np.mean(err ** 2)))}
+
+
+def _f(x) -> str:
+    return "" if x is None or np.isnan(x) else f"{x:.3f}"
+
+
+# ================================================================================ DP4, spectra, Excel
+def _betacf(a, b, x):
+    """Continued fraction for the incomplete beta function (Numerical Recipes)."""
+    qab, qap, qam = a + b, a + 1.0, a - 1.0
+    c, d = 1.0, 1.0 - qab * x / qap
+    d = 1.0 / (d if abs(d) > 1e-300 else 1e-300)
+    h = d
+    for m in range(1, 300):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        d = 1.0 / (d if abs(d) > 1e-300 else 1e-300)
+        c = 1.0 + aa / c if abs(c) > 1e-300 else 1e-300
+        h *= d * c
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        d = 1.0 / (d if abs(d) > 1e-300 else 1e-300)
+        c = 1.0 + aa / c if abs(c) > 1e-300 else 1e-300
+        de = d * c
+        h *= de
+        if abs(de - 1.0) < 3e-14:
+            break
+    return h
+
+
+def _betai(a, b, x):
+    import math
+    if x <= 0:
+        return 0.0
+    if x >= 1:
+        return 1.0
+    lbt = math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b) + a * math.log(x) + b * math.log(1 - x)
+    if x < (a + 1) / (a + b + 2):
+        return math.exp(lbt) * _betacf(a, b, x) / a
+    return 1.0 - math.exp(lbt) * _betacf(b, a, 1 - x) / b
+
+
+def t_cdf(t: float, nu: float) -> float:
+    """Student-t cumulative distribution."""
+    x = nu / (nu + t * t)
+    p = 0.5 * _betai(nu / 2.0, 0.5, x)
+    return 1.0 - p if t > 0 else p
+
+
+def dp4(errors_by_nucleus: dict) -> dict:
+    """{nucleus: [errors per candidate]} -> {nucleus or 'all': [probabilities in %]} (Smith & Goodman)."""
+    out, total = {}, None
+    for nuc, errs in errors_by_nucleus.items():
+        if nuc not in DP4 or not errs or any(len(e) == 0 for e in errs):
+            continue
+        sig, nu = DP4[nuc]
+        logp = np.array([sum(np.log(max(1e-300, 1.0 - t_cdf(abs(x) / sig, nu))) for x in e) for e in errs])
+        total = logp if total is None else total + logp
+        p = np.exp(logp - logp.max())
+        out[nuc] = list(100 * p / p.sum())
+    if total is not None and len(out) > 1:
+        p = np.exp(total - total.max())
+        out["all"] = list(100 * p / p.sum())
+    return out
+
+
+def _lorentz(x, centres, heights, fwhm):
+    y = np.zeros_like(x)
+    g = fwhm / 2.0
+    for c, h in zip(centres, heights):
+        y += h * g * g / ((x - c) ** 2 + g * g)
+    return y
+
+
+def h_multiplet_lines(envs, J, thr, mhz):
+    """First-order lines for every H environment: [(env, [(ppm, intensity)])]."""
+    out = []
+    for e in envs:
+        lines = [(0.0, float(len(e["atoms"])))]          # offsets in Hz
+        for o in envs:
+            if o is e:
+                continue
+            j = J[e["atoms"][0], o["atoms"][0]]
+            if np.isnan(j) or abs(j) < thr:
+                continue
+            new = []
+            n = len(o["atoms"])
+            from math import comb
+            for off, inten in lines:
+                for k in range(n + 1):
+                    new.append((off + (k - n / 2.0) * j, inten * comb(n, k) / 2 ** n))
+            lines = new
+        out.append((e, [(e["delta"] + off / mhz, inten) for off, inten in lines]))
+    return out
+
+
+def spectrum_data(m, delta, J, cfg) -> dict:
+    """x/y arrays of the simulated 1H and 13C spectra of one molecule."""
+    sp = cfg.get("spectra") or {}
+    mhz, lw = float(sp.get("mhz", 400.0)), float(sp.get("linewidth_hz", 1.0))
+    data = {}
+    envs = h_environments(m, delta)
+    if envs:
+        thr = cfg["couplings"]["min_report"] if J is not None else 1e9
+        Jm = J if J is not None else np.full((len(m.syms), len(m.syms)), np.nan)
+        lines = [l for _, ls in h_multiplet_lines(envs, Jm, thr, mhz) for l in ls]
+        lo, hi = min(p for p, _ in lines) - 0.5, max(p for p, _ in lines) + 0.5
+        x = np.arange(lo, hi, 0.2 / mhz)
+        data["1H"] = {"x": x, "y": _lorentz(x, [p for p, _ in lines], [i for _, i in lines], lw / mhz),
+                      "labels": [(e["delta"], e["name"]) for e in envs]}
+    cs = [(delta[i], i) for i in range(len(m.syms)) if m.syms[i] == "C" and not np.isnan(delta[i])]
+    if cs:
+        lo, hi = min(c for c, _ in cs) - 5, max(c for c, _ in cs) + 5
+        x = np.arange(lo, hi, 0.01)
+        data["13C"] = {"x": x, "y": _lorentz(x, [c for c, _ in cs], [1.0] * len(cs),
+                                                float(sp.get("c13_linewidth_ppm", 0.08))),
+                       "labels": [(c, f"C{i}") for c, i in cs]}
+    return data
+
+
+def _merge_labels(labels, gap):
+    """Labels closer than `gap` ppm are joined into one, so they do not print on top of each other."""
+    out = []
+    for c, name in sorted(labels, key=lambda t: -t[0]):
+        if out and abs(out[-1][0] - c) < gap:
+            out[-1] = (out[-1][0], out[-1][1] + ", " + name)
+        else:
+            out.append((c, name))
+    return out
+
+
+def plot_spectra(datasets: list, exp: dict, path_base: Path, title: str) -> list:
+    """datasets: [(label, data)] stacked; exp: {nucleus: [(shift, label)]}. Writes <base>_1H.png etc."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        from matplotlib.transforms import blended_transform_factory
+    except ImportError:
+        return []
+    written = []
+    for nuc in ("1H", "13C"):
+        sets = [(lab, d[nuc]) for lab, d in datasets if nuc in d]
+        if not sets:
+            continue
+        ex = exp.get("H" if nuc == "1H" else "C", [])
+        lo = min([d["x"].min() for _, d in sets] + [c - 0.3 for c, _ in ex])
+        hi = max([d["x"].max() for _, d in sets] + [c + 0.3 for c, _ in ex])
+        step = (sets[0][1]["x"][1] - sets[0][1]["x"][0]) if len(sets[0][1]["x"]) > 1 else 0.001
+        x = np.arange(lo, hi, step)
+        gap = 0.04 * (hi - lo) / 12 if nuc == "1H" else 0.012 * (hi - lo)
+        fig, ax = plt.subplots(figsize=(13, 1.6 + 1.5 * len(sets) + (1.1 if ex else 0)))
+        tr = blended_transform_factory(ax.transAxes, ax.transData)
+        off = 0.0
+        for k, (lab, d) in enumerate(reversed(sets)):
+            y = np.interp(x, d["x"], d["y"], left=0.0, right=0.0)
+            y = y / (y.max() or 1)
+            ax.plot(x, y + off, lw=0.9, color=f"C{(len(sets) - 1 - k) % 10}")
+            ax.text(-0.005, off + 0.15, lab, transform=tr, ha="right", va="bottom", fontsize=10)
+            if len(sets) == 1:
+                for c, name in _merge_labels(d["labels"], gap):
+                    ax.text(c, off + 1.04, name, rotation=90, ha="center", va="bottom", fontsize=7)
+            off += 1.35
+        if ex:
+            for c, _ in ex:
+                ax.plot([c, c], [-0.08, -0.75], color="black", lw=1.2)
+            for c, name in _merge_labels(ex, gap):
+                ax.text(c, -0.8, name, rotation=90, ha="center", va="top", fontsize=7)
+            ax.text(-0.005, -0.45, "experiment", transform=tr, ha="right", va="center", fontsize=10)
+        ax.set_xlim(hi, lo)
+        ax.set_ylim(-1.55 if ex else -0.1, off + (1.0 if len(sets) == 1 else 0.1))
+        ax.set_yticks([])
+        ax.set_xlabel(f"{nuc} chemical shift (ppm)")
+        ax.set_title(f"{title}: simulated {nuc} spectrum" + (" (first order)" if nuc == "1H" else ""), fontsize=11)
+        for sp_ in ("left", "right", "top"):
+            ax.spines[sp_].set_visible(False)
+        fig.tight_layout()
+        out = Path(f"{path_base}_{nuc}.png")
+        fig.savefig(out, dpi=130)
+        plt.close(fig)
+        written.append(out)
+    return written
+
+
+def write_excel(cfg, results: dict, extra_tables: dict) -> Path:
+    """Every CSV of every molecule's results folder, plus summary tables, in one workbook."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
+    wd = Path(cfg["workdir"])
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Summary"
+    bold = Font(bold=True)
+    r = 1
+    for title, rows in extra_tables.items():
+        if not rows:
+            continue
+        ws.cell(r, 1, title).font = bold
+        r += 1
+        for row in rows:
+            for c, v in enumerate(row, 1):
+                ws.cell(r, c, v)
+            r += 1
+        r += 1
+    used = {"Summary"}
+    nested = any("/" in n for n in results)
+    if nested:                                  # benchmark: numbered sheets, the numbers are listed on Summary
+        ws.cell(r, 1, "Sheet numbers").font = bold
+        r += 1
+        for k, name in enumerate(results, 1):
+            ws.cell(r, 1, k)
+            ws.cell(r, 2, name)
+            r += 1
+    for k_mol, name in enumerate(results, 1):
+        res = wd / name / "results"
+        for csvf in sorted(res.glob("*.csv")):
+            sheet = (f"{k_mol}-{csvf.stem}" if nested else f"{name}-{csvf.stem}")[:31]
+            sheet = re.sub(r"[\\/*?:\[\]]", "_", sheet)
+            k = 2
+            while sheet in used:
+                sheet = f"{name}-{csvf.stem}"[:28] + f"-{k}"
+                k += 1
+            used.add(sheet)
+            sh = wb.create_sheet(sheet)
+            with open(csvf, newline="") as fh:
+                for i, row in enumerate(csv.reader(fh), 1):
+                    for c, v in enumerate(row, 1):
+                        try:
+                            v = float(v) if v.strip() and not v.strip().isalpha() else v
+                        except ValueError:
+                            pass
+                        cell = sh.cell(i, c, v)
+                        if i == 1:
+                            cell.font = bold
+    out = wd / "results_all.xlsx"
+    wb.save(out)
+    return out
+
+
+# ================================================================================ drawings and tables
+def _fmt_list(vals, nd=2):
+    u = []
+    for v in vals:
+        r = round(float(v), nd)
+        if r not in u:
+            u.append(r)
+    return "/".join(f"{x:.{nd}f}" for x in sorted(u))
+
+
+def h_environments(m, delta):
+    """Distinct proton environments, named H@C1, or H@C1a / H@C1b for diastereotopic pairs."""
+    gid = {i: tuple(g) for g in m.groups for i in g}
+    seen, envs = set(), []
+    for i, s in enumerate(m.syms):
+        if s != "H" or np.isnan(delta[i]):
+            continue
+        g = gid.get(i, (i,))
+        if g in seen:
+            continue
+        seen.add(g)
+        heavy = sorted({attached_heavy(m.mol, a) for a in g})
+        envs.append({"atoms": list(g), "heavy": heavy, "delta": float(delta[i])})
+    envs.sort(key=lambda e: (e["heavy"][0], e["delta"]))
+    per_heavy = {}
+    for e in envs:
+        per_heavy.setdefault(tuple(e["heavy"]), []).append(e)
+    for key, lst in per_heavy.items():
+        base = "H@" + ",".join(f"{m.syms[h]}{h}" for h in key)
+        for k, e in enumerate(lst):
+            e["name"] = base + ("abcdefgh"[k] if len(lst) > 1 else "")
+    return envs
+
+
+def _draw(mol2d, notes: dict, path_base: Path, legend: str):
+    m = Chem.Mol(mol2d)
+    for a in m.GetAtoms():
+        if a.GetIdx() in notes:
+            a.SetProp("atomNote", notes[a.GetIdx()])
+    for kind in ("svg", "png"):
+        try:
+            d = rdMolDraw2D.MolDraw2DSVG(900, 650) if kind == "svg" else rdMolDraw2D.MolDraw2DCairo(1800, 1300)
+        except Exception:
+            continue    # an RDKit build without Cairo: SVG only
+        o = d.drawOptions()
+        o.annotationFontScale = 0.9
+        o.legendFontSize = 22 if kind == "svg" else 44
+        rdMolDraw2D.PrepareAndDrawMolecule(d, m, legend=legend)
+        d.FinishDrawing()
+        data = d.GetDrawingText()
+        with open(f"{path_base}.{kind}", "w" if kind == "svg" else "wb") as fh:
+            fh.write(data)
+    return m
+
+
+def labelled_mols(m, delta):
+    mol2d = Chem.RemoveHs(m.mol, updateExplicitCount=True)   # heavy atoms keep their numbers
+    Chem.rdDepictor.Compute2DCoords(mol2d)
+    c_notes, h_notes, idx_notes = {}, {}, {}
+    for a in mol2d.GetAtoms():
+        i = a.GetIdx()
+        idx_notes[i] = str(i)
+        if m.syms[i] == "C" and not np.isnan(delta[i]):
+            c_notes[i] = f"{delta[i]:.1f}"
+        hs = [n.GetIdx() for n in m.mol.GetAtomWithIdx(i).GetNeighbors()
+              if n.GetSymbol() == "H" and not np.isnan(delta[n.GetIdx()])]
+        if hs:
+            h_notes[i] = _fmt_list(delta[hs])
+    return mol2d, c_notes, h_notes, idx_notes
+
+
+def write_outputs(m, delta, ref_label, J, res: Path, cfg) -> dict:
+    mol2d, c_notes, h_notes, idx_notes = labelled_mols(m, delta)
+    title = f"{m.name}  ({m.solvent or 'gas phase'}, {ref_label})"
+    drawn = {}
+    if c_notes:
+        drawn["13C"] = _draw(mol2d, c_notes, res / f"{m.fname}_13C", f"13C shifts (ppm): {title}")
+    if h_notes:
+        drawn["1H"] = _draw(mol2d, h_notes, res / f"{m.fname}_1H", f"1H shifts (ppm): {title}")
+    _draw(mol2d, idx_notes, res / f"{m.fname}_atom_numbers", f"atom numbers: {m.name}")
+    others = [el for el in cfg["nmr"]["nuclei"] if el not in ("H", "C")]
+    for el in others:
+        notes = {i: f"{delta[i]:.1f}" for i in range(mol2d.GetNumAtoms())
+                 if m.syms[i] == el and not np.isnan(delta[i])}
+        if notes:
+            iso = ISOTOPE.get(el, el)
+            drawn[iso] = _draw(mol2d, notes, res / f"{m.fname}_{iso}", f"{iso} shifts (ppm): {title}")
+
+    envs = h_environments(m, delta)
+    with open(res / "shifts_by_position.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["heavy_atom", "element", "delta_heavy", "H_environment", "H_atoms", "nH", "delta_H", "HALA"])
+        for a in mol2d.GetAtoms():
+            i = a.GetIdx()
+            hen = [e for e in envs if i in e["heavy"]]
+            dh = "" if np.isnan(delta[i]) else f"{delta[i]:.2f}"
+            if not hen:
+                w.writerow([i, m.syms[i], dh, "", "", 0, "", m.hala.get(i, "")])
+            for e in hen:
+                w.writerow([i, m.syms[i], dh, e["name"], " ".join(map(str, e["atoms"])), len(e["atoms"]),
+                            f"{e['delta']:.2f}", m.hala.get(i, "") or m.hala.get(e["atoms"][0], "")])
+
+    lines = [f"{m.name}   {m.smiles}   solvent: {m.solvent or 'gas phase'}   shifts: {ref_label}", ""]
+    if J is not None:
+        dist = Chem.GetDistanceMatrix(m.mol)
+        rows = []
+        for x, ea in enumerate(envs):
+            for eb in envs[x + 1:]:
+                i, j = ea["atoms"][0], eb["atoms"][0]
+                if np.isnan(J[i, j]):
+                    continue
+                rows.append((ea, eb, int(dist[i, j]), float(J[i, j])))
+        with open(res / "couplings.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["env_A", "atoms_A", "delta_A", "env_B", "atoms_B", "delta_B", "nJ_bonds", "J_Hz"])
+            for ea, eb, nb, val in rows:
+                w.writerow([ea["name"], " ".join(map(str, ea["atoms"])), f"{ea['delta']:.2f}", eb["name"],
+                            " ".join(map(str, eb["atoms"])), f"{eb['delta']:.2f}", nb, f"{val:.2f}"])
+        thr = cfg["couplings"]["min_report"]
+        lines.append(f"1H list (|J| >= {thr} Hz; ORCA coupling terms: {cfg['couplings']['terms']})")
+        for e in sorted(envs, key=lambda e: -e["delta"]):
+            js = []
+            for ea, eb, nb, val in rows:
+                if e is ea or e is eb:
+                    other = eb if e is ea else ea
+                    if abs(val) >= thr:
+                        js.append((abs(val), f"{nb}J({other['name']}) = {val:.1f} Hz"))
+            js.sort(reverse=True)
+            lines.append(f"  {e['delta']:6.2f}  {len(e['atoms'])}H  {e['name']:<12s} "
+                         + ("; ".join(t for _, t in js) if js else "-"))
+    else:
+        lines.append("1H list (no couplings computed)")
+        for e in sorted(envs, key=lambda e: -e["delta"]):
+            lines.append(f"  {e['delta']:6.2f}  {len(e['atoms'])}H  {e['name']}")
+    cs = [(delta[i], i) for i in range(len(m.syms)) if m.syms[i] == "C" and not np.isnan(delta[i])]
+    if cs:
+        lines += ["", "13C list"]
+        seen = set()
+        gid = {i: tuple(g) for g in m.groups for i in g}
+        for d, i in sorted(cs, reverse=True):
+            g = gid.get(i, (i,))
+            if g in seen:
+                continue
+            seen.add(g)
+            flag = f"   [HALA {m.hala[i]}: spin-orbit shift not included]" if i in m.hala else ""
+            lines.append(f"  {d:7.2f}  C{','.join(map(str, g))}{flag}")
+    gid2 = {i: tuple(g) for g in m.groups for i in g}
+    for el in others:
+        xs = [(delta[i], i) for i in range(len(m.syms)) if m.syms[i] == el and not np.isnan(delta[i])]
+        if not xs:
+            continue
+        comp, _, dref = REF_COMPOUNDS[el]
+        lines += ["", f"{ISOTOPE.get(el, el)} list (vs {comp}" + (f", on the scale where {comp} is {dref} ppm" if dref
+                                                                  else "") + ")"]
+        seen = set()
+        for d, i in sorted(xs, reverse=True):
+            g = gid2.get(i, (i,))
+            if g in seen:
+                continue
+            seen.add(g)
+            flag = f"   [HALA {m.hala[i]}: spin-orbit shift not included]" if i in m.hala else ""
+            lines.append(f"  {d:8.2f}  {el}{','.join(map(str, g))}{flag}")
+    hala_h = [e["name"] for e in envs if any(a in m.hala for a in e["atoms"])]
+    if hala_h:
+        lines += ["", "Near a heavy atom (HALA, scalar calculation misses spin-orbit shift): " + ", ".join(hala_h)]
+    (res / "nmr_report.txt").write_text("\n".join(lines) + "\n")
+    return {"drawn": drawn, "lines": lines}
+
+
+def write_grids(cfg, drawn_by_mol: dict):
+    wd = Path(cfg["workdir"])
+    if any("/" in n for n in drawn_by_mol):      # benchmark: too many combinations for one picture
+        return
+    for nuc in sorted({k for d in drawn_by_mol.values() for k in d}):
+        mols = [(n, d[nuc]) for n, d in drawn_by_mol.items() if nuc in d]
+        if len(mols) < 2:
+            continue
+        try:
+            img = Draw.MolsToGridImage([m for _, m in mols], molsPerRow=2, subImgSize=(700, 500),
+                                       legends=[f"{n}  ({nuc} ppm)" for n, _ in mols])
+            img.save(str(wd / f"candidates_{nuc}.png"))
+        except Exception as e:
+            log(f"  (could not write candidates_{nuc}.png: {e}; pip install pillow)")
+
+
+# ================================================================================ pipeline
+class Molecule:
+    """One candidate (or a TMS reference). Folders under WORKING_DIR/<name>/:
+    1_Setup  2_Conformer_search  3_Optimization/cNNN  4_NMR/cNNN  5_J_coupling/cNNN  results"""
+
+    def __init__(self, cfg: dict, name: str, spec, single_conformer: bool = False, shared: str = None):
+        spec = {"smiles": spec} if isinstance(spec, str) else dict(spec)
+        self.cfg = copy.deepcopy(cfg)
+        for k in ("solvent", "solvent_xtb", "charge", "multiplicity"):
+            if k in spec:
+                self.cfg[k] = spec[k]
+        if "solvent" in spec and "solvent_xtb" not in spec:
+            self.cfg["solvent_xtb"] = spec["solvent"] or ""
+        self.name, self.smiles = name, spec["smiles"]
+        self.single = single_conformer
+        self.root = Path(cfg["workdir"]) / name
+        self.fname = name.split("/")[0]                        # used in file names inside results
+        self.sroot = Path(cfg["workdir"]) / (shared or name)     # conformers, optimisations, J (benchmark: shared)
+        self.group = (self.cfg["solvent"] or "", "")
+        self.level = ""
+        self._migrate_old_folders()
+        self.mol = mol_from_smiles(self.smiles)
+        self.syms = symbols(self.mol)
+        self.charge = self.cfg["charge"] if self.cfg["charge"] is not None else Chem.GetFormalCharge(self.mol)
+        self.mult = self.cfg["multiplicity"]
+        self.solvent = self.cfg["solvent"] or ""
+        self.groups = []
+        self.hala = hala_flags(self.mol, self.cfg["heavy_atoms"]["hala_elements"])
+        self._check_basis()
+
+    def _migrate_old_folders(self):
+        """Folders written by earlier versions of this script get their new names, so work is reused."""
+        if name_old := (f"_TMS_{self.name[len('TMS-reference_'):]}" if self.name.startswith("TMS-reference_") else None):
+            old = self.root.parent / name_old
+            if old.is_dir() and not self.root.exists():
+                old.rename(self.root)
+        for old, new in _OLD_DIRS.items():
+            if (self.root / old).is_dir() and not (self.root / new).exists():
+                (self.root / old).rename(self.root / new)
+
+    def _reuse_check(self, j: Path, name: str, new_inp: str) -> None:
+        """A finished job is reused only if it ran with the same settings as now. Otherwise its output is
+        renamed to <name>.out.old_settings and the job runs again."""
+        out, inp = j / f"{name}.out", j / f"{name}.inp"
+        if not (terminated_normally(out) and inp.exists()):
+            return
+        norm = lambda t: sorted(l.strip() for l in t.splitlines()
+                                if l.strip() and not l.strip().lower().startswith(("%pal", "%maxcore")))
+        if norm(inp.read_text(errors="replace")) != norm(new_inp):
+            old = j / f"{name}.out.old_settings"
+            if old.exists():
+                old.unlink()
+            out.rename(old)
+            log(f"  {self.name} | {JOB_LABEL.get(name, name)} {j.name}: settings changed since it ran, running it again")
+
+    def _check_basis(self):
+        if not self.cfg["validate_basis"]:
+            return
+        errors = []
+        for stage in ("opt", "nmr") + (("couplings",) if self.cfg["couplings"]["enabled"] else ()):
+            errors += check_stage(stage, self.cfg[stage], self.syms)
+        if errors:
+            raise ValueError(f"{self.name}: " + "\n  ".join(errors)
+                             + "\n  (set VALIDATE_BASIS = False to skip this check)")
+
+    def base(self, stage: str) -> Path:
+        return self.sroot if stage in SHARED_DIRS else self.root
+
+    def d(self, *parts) -> Path:
+        p = self.base(parts[0] if parts else "").joinpath(*parts)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def _execute(self, jobs, name) -> list:
+        done = run_jobs(self.cfg, jobs, name, self.name)
+        failed = [j for j in jobs if j not in done]
+        if failed:
+            log(f"  WARNING {self.name}: {len(failed)} {name} job(s) did not finish normally: "
+                + ", ".join(j.name for j in failed) + f"  (see the {name}.out files)")
+        return done
+
+    def _make_groups(self):
+        a = self.cfg["averaging"]
+        extra = [] if self.single else a["groups"]
+        if a["equivalence"] == "stereo":
+            xyz = read_multixyz(self.sroot / DIR_SETUP / "input.xyz")[0][2]
+            base = stereo_equivalence_groups(with_coords(self.mol, xyz))
+            self.groups = equivalence_groups(self.mol, "none", [sorted(g) for g in base] + list(extra))
+        else:
+            self.groups = equivalence_groups(self.mol, a["equivalence"], extra)
+
+    # ---------------------------------------------------------------- stages
+    def setup(self):
+        d = self.d(DIR_SETUP)
+        if (d / "input.xyz").exists():
+            lines = (d / "input.xyz").read_text(errors="replace").splitlines()
+            old = lines[1].strip() if len(lines) > 1 else ""
+            if old and old != self.smiles.strip():
+                raise ValueError(f"{self.name}: the folder {self.root} was made for a different SMILES ({old}). "
+                                 f"Give this molecule another name, or move that folder out of WORKING_DIR.")
+        if not (d / "input.xyz").exists():
+            m3d = embed(self.mol, self.cfg["conformers"]["seed"])
+            write_xyz(d / "input.xyz", self.syms, m3d.GetConformer().GetPositions(), self.smiles)
+        self._make_groups()
+        write_atom_map(self.mol, self.groups, d / "atom_map.csv", d / "structure.png")
+
+    def conformers(self):
+        d = self.d(DIR_CONF)
+        ens = d / "ensemble.xyz"
+        if ens.exists():
+            return
+        c = self.cfg["conformers"]
+        notes = {"method": "single RDKit structure" if self.single else c["method"], "found": None,
+                 "dropped_bonding": [], "energy_unit": "kcal/mol"}
+        if self.single:
+            confs = [(0.0, read_multixyz(self.sroot / DIR_SETUP / "input.xyz")[0][2])]
+        elif c["method"] == "rdkit":
+            confs = rdkit_conformers(self.mol, c["rdkit_num_confs"], c["rdkit_prune_rms"],
+                                     c["rdkit_window"], c["seed"])
+            notes["energy_unit"] = "kcal/mol (MMFF)"
+        elif c["method"] == "goat":
+            g = self.d(DIR_CONF, "goat")
+            (g / "input.xyz").write_text((self.sroot / DIR_SETUP / "input.xyz").read_text())
+            (g / "goat.inp").write_text(goat_input(self.cfg, self.charge, self.mult, "input.xyz"))
+            if not self._execute([g], "goat"):
+                raise RuntimeError(f"{self.name}: GOAT failed, see {g / 'goat.out'}")
+            f = g / "goat.finalensemble.xyz"
+            if not f.exists():
+                raise RuntimeError(f"{self.name}: GOAT finished but {f} is missing")
+            confs = []
+            notes["energy_unit"] = "Eh (xtb)"
+            raw = read_multixyz(f)
+            notes["found"] = len(raw)
+            for k, (e, syms, xyz) in enumerate(raw):
+                fixed = reorder_to_template(self.mol, syms, xyz)
+                if fixed is None:
+                    log(f"  {self.name}: GOAT structure {k} has different bonding, dropped")
+                    notes["dropped_bonding"].append(k + 1)
+                    continue
+                confs.append((e if e is not None else float(k), fixed))
+            confs.sort(key=lambda t: t[0])
+        else:
+            raise ValueError(f"Unknown CONFORMERS['method'] {c['method']!r} (goat or rdkit)")
+        if not confs:
+            raise RuntimeError(f"{self.name}: no usable conformers")
+        if notes["found"] is None:
+            notes["found"] = len(confs)
+        notes["usable"] = len(confs)
+        confs = confs[: c["max_conformers"]]
+        notes["sent_to_dft"] = len(confs)
+        (d / "conformer_notes.json").write_text(json.dumps(notes, indent=1))
+        with open(ens, "w") as fh:
+            for k, (e, xyz) in enumerate(confs):
+                fh.write(f"{len(self.syms)}\n{e:.10f} c{k + 1:03d}\n")
+                for s, (x, y, zz) in zip(self.syms, xyz):
+                    fh.write(f"{s:2s} {x:14.8f} {y:14.8f} {zz:14.8f}\n")
+        log(f"  {self.name}: {len(confs)} conformer(s) -> DFT")
+
+    def opt(self):
+        jobs = []
+        for k, (_, _, xyz) in enumerate(read_multixyz(self.sroot / DIR_CONF / "ensemble.xyz")):
+            j = self.d(DIR_OPT, f"c{k + 1:03d}")
+            if not (j / "start.xyz").exists():
+                write_xyz(j / "start.xyz", self.syms, xyz)
+            new = opt_input(self.cfg, self.charge, self.mult, "start.xyz", self.syms)
+            self._reuse_check(j, "opt", new)
+            if not terminated_normally(j / "opt.out"):
+                # (re)written for every unfinished job, so a fixed input or changed settings take effect
+                (j / "opt.inp").write_text(opt_input(self.cfg, self.charge, self.mult, "start.xyz", self.syms))
+            if (j / "opt.out").exists() and not terminated_normally(j / "opt.out") and (j / "opt.xyz").exists():
+                # an interrupted optimisation restarts from its last geometry, not from the beginning
+                try:
+                    _, syms, last = read_multixyz(j / "opt.xyz")[0]
+                    if same_connectivity(self.mol, syms, last):
+                        write_xyz(j / "start.xyz", self.syms, last, "restart from last geometry of opt.xyz")
+                        log(f"  {self.name}/{j.name}: restarting the optimisation from its last geometry")
+                except Exception:
+                    pass
+            jobs.append(j)
+        done = self._execute(jobs, "opt")
+        if len(done) < len(jobs) and not self.cfg["opt"]["skip_failed"]:
+            raise RuntimeError(f"{self.name}: some optimisations failed and OPT['skip_failed'] is False")
+        self._select(done)
+
+    def _select(self, done):
+        o = self.cfg["opt"]
+        key = o["energy"]
+        recs = []
+        for j in done:
+            en = parse_energies(j / "opt.out")
+            if en[key] is None:
+                raise RuntimeError(f"{j / 'opt.out'}: no {key} energy found "
+                                   f"(did you drop Freq from OPT['keywords'] while OPT['energy'] = 'gibbs'?)")
+            if not (j / "opt.xyz").exists():
+                log(f"  {self.name}/{j.name}: opt.xyz missing, dropped")
+                continue
+            geo = read_multixyz(j / "opt.xyz")[0]
+            if not same_connectivity(self.mol, geo[1], geo[2]):
+                log(f"  {self.name}/{j.name}: bonding changed during optimisation, dropped")
+                continue
+            recs.append({"conf": j.name, "E": en["electronic"], "G": en["gibbs"],
+                         "n_imag": len(en["imaginary"]), "imag": en["imaginary"], "xyz": geo[2], "use": en[key]})
+            if en["imaginary"]:
+                log(f"  WARNING {self.name}/{j.name}: imaginary freq(s) {en['imaginary']} cm-1")
+        if not recs:
+            raise RuntimeError(f"{self.name}: no optimised conformers")
+        recs.sort(key=lambda r: r["use"])
+        emin = recs[0]["use"]
+        kept = []
+        for r in recs:
+            r["rel"] = (r["use"] - emin) * HARTREE_KCAL
+            r["status"] = "kept"
+            if r["rel"] > o["window"]:
+                r["status"] = "above window"
+            else:
+                for k in kept:
+                    if abs(r["rel"] - k["rel"]) < o["dedup_energy"] and \
+                            heavy_rmsd(self.syms, r["xyz"], k["xyz"]) < o["dedup_rmsd"]:
+                        r["status"] = f"duplicate of {k['conf']}"
+                        break
+            if r["status"] == "kept":
+                kept.append(r)
+        with open(self.sroot / DIR_OPT / "selected.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["conf", "E_el_Eh", "G_Eh", "rel_kcal", "n_imag", "status"])
+            for r in recs:
+                w.writerow([r["conf"], r["E"], r["G"], f"{r['rel']:.3f}", r["n_imag"], r["status"]])
+        log(f"  {self.name}: {len(kept)}/{len(recs)} conformer(s) within {o['window']} kcal/mol after dedup")
+
+    def _kept(self):
+        with open(self.sroot / DIR_OPT / "selected.csv") as fh:
+            return [r for r in csv.DictReader(fh) if r["status"] == "kept"]
+
+    def nmr(self):
+        jobs = []
+        for r in self._kept():
+            j = self.d(DIR_NMR, r["conf"])
+            self._reuse_check(j, "nmr", nmr_input(self.cfg, self.charge, self.mult, "geom.xyz", self.syms))
+            if not terminated_normally(j / "nmr.out"):
+                (j / "geom.xyz").write_text((self.sroot / DIR_OPT / r["conf"] / "opt.xyz").read_text())
+                (j / "nmr.inp").write_text(nmr_input(self.cfg, self.charge, self.mult, "geom.xyz", self.syms))
+            jobs.append(j)
+        if not self._execute(jobs, "nmr"):
+            raise RuntimeError(f"{self.name}: all NMR jobs failed")
+
+    def couplings(self):
+        if not self.cfg["couplings"]["enabled"]:
+            return
+        jobs = []
+        for r in self._kept():
+            j = self.d(DIR_J, r["conf"])
+            self._reuse_check(j, "j", j_input(self.cfg, self.charge, self.mult, "geom.xyz", self.syms))
+            if not terminated_normally(j / "j.out"):
+                (j / "geom.xyz").write_text((self.sroot / DIR_OPT / r["conf"] / "opt.xyz").read_text())
+                (j / "j.inp").write_text(j_input(self.cfg, self.charge, self.mult, "geom.xyz", self.syms))
+            jobs.append(j)
+        if not self._execute(jobs, "j"):
+            raise RuntimeError(f"{self.name}: all coupling jobs failed")
+
+    # ---------------------------------------------------------------- averaging
+    def _weights(self, stage: str, name: str):
+        key = "G_Eh" if self.cfg["opt"]["energy"] == "gibbs" else "E_el_Eh"
+        rows = [r for r in self._kept() if terminated_normally(self.base(stage) / stage / r["conf"] / f"{name}.out")]
+        return rows, boltzmann_weights([float(r[key]) for r in rows], self.cfg["temperature"])
+
+    def averaged_j(self):
+        rows, w = self._weights(DIR_J, "j")
+        n = len(self.syms)
+        mats = [parse_couplings(self.sroot / DIR_J / r["conf"] / "j.out", n) for r in rows]
+        J = np.einsum("c,cij->ij", w, np.array(mats))
+        return average_pairs(J, self.groups) * self.cfg["couplings"]["scale"]
+
+    def averaged_sigma(self):
+        rows, w = self._weights(DIR_NMR, "nmr")
+        sig = [parse_shieldings(self.root / DIR_NMR / r["conf"] / "nmr.out", len(self.syms)) for r in rows]
+        for r, wi in zip(rows, w):
+            r["weight"] = wi
+        sigma = average_groups(np.einsum("c,ca->a", w, np.array(sig)), self.groups)
+        return sigma, rows
+
+
+def ref_name(compound: str, solvent: str) -> str:
+    return f"{compound}-reference_{solvent or 'gas'}".replace(" ", "_").replace("/", "_")
+
+
+def tms_name(solvent: str) -> str:
+    return ref_name("TMS", solvent)
+
+
+def tms_reference(cfg, refs, solvent, level="") -> dict:
+    """Per element: the value sigma0 with delta = sigma0 - sigma, i.e. sigma(reference) + delta(reference).
+    `refs` is the dict of _tms_refs: (compound, solvent) -> reference Molecule."""
+    tms = dict(cfg["reference"]["tms_sigma"])
+    for el in cfg["nmr"]["nuclei"]:
+        if el in tms:
+            continue
+        comp, _, dref = REF_COMPOUNDS[el]
+        ref_mol = refs.get((comp, solvent or "", level))
+        if ref_mol is None:
+            continue
+        sigma, _ = ref_mol.averaged_sigma()
+        vals = [s for s, e in zip(sigma, ref_mol.syms) if e == el]
+        if vals and not np.all(np.isnan(vals)):
+            tms[el] = float(np.nanmean(vals)) + dref
+    return tms
+
+
+def report(cfg, m: Molecule, tms: dict) -> dict:
+    res = m.d("results")
+    sigma, confs = m.averaged_sigma()
+    d_tms = to_shift_tms(sigma, m.syms, tms)
+    d_sc = to_shift_scaled(sigma, m.syms, cfg["reference"]["scaling"])
+    with open(res / "conformers.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["conf", "E_el_Eh", "G_Eh", "rel_kcal", "n_imag", "weight"])
+        for r in confs:
+            w.writerow([r["conf"], r["E_el_Eh"], r["G_Eh"], r["rel_kcal"], r["n_imag"], f"{r['weight']:.4f}"])
+    gid = {i: k for k, g in enumerate(m.groups) for i in g}
+    with open(res / "shifts.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["index", "element", "attached_to", "hybrid", "avg_group", "HALA", "sigma", "delta_TMS",
+                    "delta_scaled"])
+        for i, s in enumerate(m.syms):
+            if np.isnan(sigma[i]):
+                continue
+            att = attached_heavy(m.mol, i)
+            w.writerow([i, s, "" if att is None else att, hybrid_label(m.mol, i), gid.get(i, ""),
+                        m.hala.get(i, ""), f"{sigma[i]:.3f}", _f(d_tms[i]), _f(d_sc[i])])
+    scal = cfg["reference"]["scaling"]
+    delta = np.where([e in scal for e in m.syms], d_sc, d_tms)
+    used = sorted({("scaled" if e in scal else "TMS") for e, v in zip(m.syms, delta) if not np.isnan(v)})
+    ref_label = "+".join(used) + " referenced"
+    J = m.averaged_j() if cfg["couplings"]["enabled"] else None
+    rep = write_outputs(m, delta, ref_label, J, res, cfg)
+    log("\n".join("    " + l for l in rep["lines"]))
+    out = {"sigma": sigma, "stats": [], "rows": None, "drawn": rep["drawn"], "delta": delta,
+           "ref_label": ref_label, "J": J, "confs": confs, "lines": rep["lines"]}
+    lines = [f"{m.name}  {m.smiles}", f"conformers used: {len(confs)}  "
+             f"(top weight {max(r['weight'] for r in confs):.2f})", f"TMS sigma: {tms}", ""]
+    if cfg["experimental"]:
+        exp = read_experimental(Path(cfg["experimental"]), m.mol)
+        excl = set(cfg["heavy_atoms"]["exclude_from_stats"])
+        for e in exp:
+            flags = {m.hala[a] for a in e["atoms"] if a in m.hala}
+            e["hala"] = "/".join(sorted(flags))
+            e["in_stats"] = not (flags & excl)
+            e["sigma"] = float(np.mean(sigma[e["atoms"]]))
+            e["TMS"] = float(np.mean(d_tms[e["atoms"]]))
+            e["scaled"] = float(np.mean(d_sc[e["atoms"]]))
+        fits = {}
+        for nuc in sorted({e["nucleus"] for e in exp}):
+            sub = [e for e in exp if e["nucleus"] == nuc and e["in_stats"]]
+            if len(sub) >= 3:
+                fits[nuc] = fit_scaling([e["sigma"] for e in sub], [e["exp"] for e in sub])
+            for e in (x for x in exp if x["nucleus"] == nuc):
+                p = fits.get(nuc)
+                e["fit"] = (p["intercept"] - e["sigma"]) / (-p["slope"]) if p else float("nan")
+        with open(res / "comparison.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["label", "nucleus", "atoms", "HALA", "in_stats", "exp", "sigma", "calc_TMS", "err_TMS",
+                        "calc_scaled", "err_scaled", "calc_fit", "err_fit"])
+            for e in exp:
+                w.writerow([e["label"], e["nucleus"], " ".join(map(str, e["atoms"])), e["hala"],
+                            "yes" if e["in_stats"] else "no", e["exp"], f"{e['sigma']:.3f}",
+                            _f(e["TMS"]), _f(e["TMS"] - e["exp"]), _f(e["scaled"]), _f(e["scaled"] - e["exp"]),
+                            _f(e["fit"]), _f(e["fit"] - e["exp"])])
+        dropped = [e["label"] for e in exp if not e["in_stats"]]
+        if dropped:
+            lines.append(f"excluded from stats (HALA {sorted(excl)}): {', '.join(dropped)}")
+        lines.append(f"{'method':<10}{'nuc':<5}{'n':>4}{'MAE':>9}{'MaxErr':>9}{'RMSD':>9}")
+        for nuc in sorted({e["nucleus"] for e in exp}):
+            sub = [e for e in exp if e["nucleus"] == nuc and e["in_stats"]]
+            if not sub:
+                continue
+            for meth in ("TMS", "scaled", "fit"):
+                calc = [e[meth] for e in sub]
+                if any(np.isnan(calc)):
+                    continue
+                s = error_stats(calc, [e["exp"] for e in sub])
+                out["stats"].append({"molecule": m.name, "method": meth, "nucleus": nuc, **s})
+                lines.append(f"{meth:<10}{nuc:<5}{s['n']:>4}{s['MAE']:>9.3f}{s['MaxErr']:>9.3f}{s['RMSD']:>9.3f}")
+            if nuc in fits:
+                lines.append(f"          fitted {nuc}: slope {fits[nuc]['slope']:.4f}, "
+                             f"intercept {fits[nuc]['intercept']:.3f}")
+        out["rows"] = exp
+    (res / "summary.txt").write_text("\n".join(lines) + "\n")
+    if cfg["experimental"]:
+        log("\n".join("    " + l for l in lines[4:]))
+    out["summary_lines"] = lines
+    if (cfg.get("spectra") or {}).get("enabled"):
+        try:
+            out["spectrum"] = spectrum_data(m, delta, J, cfg)
+            ex = {}
+            for e in out["rows"] or []:
+                ex.setdefault(e["nucleus"], []).append((e["exp"], e["label"]))
+            if not plot_spectra([(m.name, out["spectrum"])], ex, res / f"{m.fname}_spectrum", m.name):
+                log("  (no spectra pictures: pip install matplotlib)")
+        except Exception as e:
+            log(f"  (spectra could not be drawn: {e})")
+    return out
+
+
+def write_combined(cfg, results: dict, mols: dict):
+    wd = Path(cfg["workdir"])
+    write_grids(cfg, {n: r["drawn"] for n, r in results.items()})
+    tables = {}
+    try:
+        tables["DP4 (probability in %, per solvent)"] = write_dp4(cfg, results, mols)
+    except Exception as e:
+        log(f"  (DP4 could not be worked out: {e})")
+    if (cfg.get("spectra") or {}).get("enabled") and len(results) > 1:
+        by_solvent = {}
+        for n in results:
+            by_solvent.setdefault(mols[n].group, []).append(n)
+        for (solv, lvl), names in by_solvent.items():
+            sets = [(n.split("/")[0], results[n]["spectrum"]) for n in names if results[n].get("spectrum")]
+            if len(sets) < 2:
+                continue
+            first = results[names[0]]
+            ex = {}
+            for e in first["rows"] or []:
+                ex.setdefault(e["nucleus"], []).append((e["exp"], e["label"]))
+            try:
+                tag = f"{solv or 'gas'}" + (f"_{lvl.replace(' // ', '__')}" if lvl else "")
+                plot_spectra(sets, ex, wd / f"spectra_{tag}", f"candidates in {solv or 'gas phase'}" +
+                             (f", {lvl}" if lvl else ""))
+            except Exception as e:
+                log(f"  (combined spectra could not be drawn: {e})")
+    try:
+        _combined_tables(cfg, results, mols, tables)
+    finally:
+        if globals().get("EXCEL_EXPORT", False):
+            try:
+                p = write_excel(cfg, results, tables)
+                log(f"Excel workbook: {p}")
+            except ImportError:
+                log("  (no Excel workbook: pip install openpyxl)")
+            except Exception as e:
+                log(f"  (Excel workbook could not be written: {e})")
+
+
+def write_dp4(cfg, results: dict, mols: dict) -> list:
+    """DP4 per group of candidates in the same solvent. Writes dp4.csv; returns table rows."""
+    if not cfg["experimental"]:
+        return []
+    wd = Path(cfg["workdir"])
+    table = [["solvent", "candidate", "DP4 1H %", "DP4 13C %", "DP4 all %", "n(H)", "n(C)", "shifts used"]]
+    by_solvent = {}
+    for n in results:
+        if results[n]["rows"] is not None:
+            by_solvent.setdefault(mols[n].group, []).append(n)
+    lines = []
+    if any(lvl for _, lvl in by_solvent):
+        table[0].insert(1, "level")
+    for (solv, lvl), names in by_solvent.items():
+        if len(names) < 2:
+            continue
+        errs, kinds = {}, {}
+        for nuc in DP4:
+            per = []
+            for n in names:
+                rows = [e for e in results[n]["rows"] if e["nucleus"] == nuc and e["in_stats"]]
+                use_fit = len(rows) >= 3 and all(not np.isnan(e["fit"]) for e in rows)
+                kinds[nuc] = "scaled" if use_fit else "unscaled"
+                per.append([(e["fit"] if use_fit else e["TMS"]) - e["exp"] for e in rows])
+            if per and all(per):
+                errs[nuc] = per
+        p = dp4(errs)
+        if not p:
+            continue
+        lines.append(f"DP4 in {solv or 'gas phase'}" + (f" at {lvl}" if lvl else "") + " (" +
+                     ", ".join(f"{k}: {v}" for k, v in kinds.items()) + "):")
+        for k, n in enumerate(names):
+            row = [solv or "gas"] + ([lvl] if table[0][1] == "level" else []) + [n.split("/")[0] if lvl else n] + [round(p[key][k], 1) if key in p else "" for key in ("H", "C", "all")] + \
+                  [len(errs.get("H", [[]] * len(names))[k]), len(errs.get("C", [[]] * len(names))[k]),
+                   ", ".join(f"{kk} {vv}" for kk, vv in kinds.items())]
+            table.append(row)
+            lines.append(f"  {(n.split('/')[0] if lvl else n):<24s} " + "  ".join(f"{lab} {p[key][k]:5.1f} %" for key, lab in
+                                                   (("H", "1H"), ("C", "13C"), ("all", "all")) if key in p))
+    if len(table) > 1:
+        with open(wd / "dp4.csv", "w", newline="") as fh:
+            csv.writer(fh).writerows(table)
+        log("\n" + "\n".join(lines) + "\n  (DP4 of Smith & Goodman 2010; for DP4+ use dp4plus_input.csv with the "
+                                      "official DP4+ sheet)")
+        return table
+    return []
+
+
+def _combined_tables(cfg, results: dict, mols: dict, tables: dict):
+    wd = Path(cfg["workdir"])
+    if benchmark_mode(cfg):
+        rows = [["molecule", "solvent", "geometry level", "NMR level", "nucleus", "n", "MAE (TMS)", "MAE (fit)",
+                 "MaxErr (TMS)", "RMSD (TMS)"]]
+        for n, r in results.items():
+            m = mols[n]
+            mol, solv = n.split("/")[0], m.solvent or "gas"
+            o, nm = (m.level.split(" // ") + [""])[:2]
+            st = {(x["method"], x["nucleus"]): x for x in r["stats"]}
+            nucs = sorted({x["nucleus"] for x in r["stats"]})
+            if not nucs:
+                rows.append([mol, solv, o, nm, "", "", "", "", "", ""])
+            for nuc in nucs:
+                t, f = st.get(("TMS", nuc)), st.get(("fit", nuc))
+                rows.append([mol, solv, o, nm, nuc, t["n"] if t else "", round(t["MAE"], 3) if t else "",
+                             round(f["MAE"], 3) if f else "", round(t["MaxErr"], 3) if t else "",
+                             round(t["RMSD"], 3) if t else ""])
+        with open(wd / "benchmark.csv", "w", newline="") as fh:
+            csv.writer(fh).writerows(rows)
+        tables["Benchmark (errors vs experiment per level)"] = rows
+        log(f"Benchmark table: {wd / 'benchmark.csv'}")
+    stats = [s for r in results.values() for s in r["stats"]]
+    if stats:
+        with open(wd / "summary.csv", "w", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=list(stats[0]))
+            w.writeheader()
+            for s in stats:
+                w.writerow({k: (f"{v:.3f}" if isinstance(v, float) else v) for k, v in s.items()})
+    first = next(iter(results.values()))
+    if first["rows"] is None:
+        return
+    names = list(results)
+    with open(wd / "dp4plus_input.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["label", "nucleus", "sp2/sp3", "exp"] + [f"sigma_{n}" for n in names])
+        for k, e in enumerate(first["rows"]):
+            hyb = hybrid_label(mols[names[0]].mol, e["atoms"][0])
+            w.writerow([e["label"], e["nucleus"], hyb, e["exp"]] +
+                       [f"{results[n]['rows'][k]['sigma']:.3f}" for n in names])
+
+
+# ================================================================================ step reports
+_RUNTIME = re.compile(r"TOTAL RUN TIME:\s*(\d+)\s*days\s*(\d+)\s*hours\s*(\d+)\s*minutes\s*(\d+)\s*seconds\s*(\d+)\s*msec")
+
+
+def _tail(path: Path, nbytes: int = 30000) -> str:
+    with open(path, "rb") as fh:
+        fh.seek(0, 2)
+        fh.seek(max(0, fh.tell() - nbytes))
+        return fh.read().decode(errors="replace")
+
+
+def _orca_minutes(out: Path):
+    """ORCA's own TOTAL RUN TIME, in minutes (None if absent)."""
+    if not out.exists():
+        return None
+    m = _RUNTIME.search(_tail(out, 5000))
+    if not m:
+        return None
+    d, h, mi, sec, ms = map(int, m.groups())
+    return d * 1440 + h * 60 + mi + sec / 60 + ms / 60000
+
+
+def _job_state(job: Path, name: str) -> str:
+    out = job / f"{name}.out"
+    if not (job / f"{name}.inp").exists():
+        return "not set up"
+    if not out.exists():
+        return "not run"
+    if terminated_normally(out):
+        return "finished"
+    hint = ""
+    for line in reversed(_tail(out).splitlines()):
+        if re.search(r"error|abort|not converged", line, re.I):
+            hint = ": " + line.strip()[:100].replace("|", "/")
+            break
+    return "FAILED" + hint
+
+
+def _keywords(inp: Path) -> str:
+    if not inp.exists():
+        return ""
+    for line in inp.read_text(errors="replace").splitlines():
+        if line.startswith("!"):
+            return line
+    return ""
+
+
+def _min(x) -> str:
+    return "" if x is None else f"{x:.1f}"
+
+
+def _table(headers, rows) -> list:
+    out = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+    out += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
+    return out + [""]
+
+
+def _atom(m, i: int) -> str:
+    return f"{m.syms[i]}{i}"
+
+
+def write_step_report(cfg, m, error=None, tms=None, res=None, is_ref=False) -> dict:
+    """results/step_report.md: what each step did for this molecule. Returns a summary for run_report.md."""
+    from rdkit.Chem import rdMolDescriptors
+    L = []
+    summary = {"name": m.name, "smiles": m.smiles, "solvent": m.solvent or "gas phase", "conf_dft": "",
+               "kept": "", "jobs_done": 0, "jobs_total": 0, "minutes": 0.0}
+
+    def jobs_of(stage, name):
+        base = m.base(stage) / stage
+        return sorted(p.parent for p in base.glob(f"*/{name}.inp")) if base.exists() else []
+
+    def account(job, name):
+        summary["jobs_total"] += 1
+        if terminated_normally(job / f"{name}.out"):
+            summary["jobs_done"] += 1
+        t = _orca_minutes(job / f"{name}.out")
+        if t:
+            summary["minutes"] += t
+        return t
+
+    L += [f"# Step report: {m.name}", "",
+          f"Written {datetime.datetime.now():%Y-%m-%d %H:%M}. Work folder: `{m.root}`", ""]
+    if error:
+        L += [f"**Status: stopped.** {error}", "",
+              "Fix the cause and press Run again; finished ORCA jobs are reused.", ""]
+    elif is_ref:
+        L += ["**Status: finished.** This is a reference molecule, used to turn shieldings into shifts.", ""]
+    else:
+        L += ["**Status: finished.**", ""]
+
+    # ---- step 1
+    mol_noH = Chem.RemoveHs(m.mol)
+    nH = sum(1 for s in m.syms if s == "H")
+    charge_src = "from settings" if m.cfg["charge"] is not None else "formal charge of the SMILES"
+    L += ["## Step 1: Input structure (RDKit)", ""]
+    L += _table(["Item", "Value"], [
+        ["SMILES as given", f"`{m.smiles}`"],
+        ["Canonical SMILES", f"`{Chem.MolToSmiles(mol_noH)}`"],
+        ["Formula", rdMolDescriptors.CalcMolFormula(m.mol)],
+        ["Atoms", f"{len(m.syms)} ({len(m.syms) - nH} heavy, {nH} H); numbers 0-{len(m.syms) - 1}, "
+                  f"heavy atoms in SMILES order, then H"],
+        ["Charge / multiplicity", f"{m.charge} ({charge_src}) / {m.mult}"],
+        ["Solvent", f"{'SMD' if str(m.cfg.get('solvation')).lower() == 'smd' else 'CPCM'}({m.solvent}) for DFT, "
+                    f"ALPB({m.cfg['solvent_xtb']}) for GOAT" if m.solvent
+         else "gas phase"],
+        ["3D structure", "ETKDG v3 embedding + MMFF clean-up (UFF if MMFF lacks parameters), "
+                         f"seed {m.cfg['conformers']['seed']}, file `{DIR_SETUP}/input.xyz`"],
+    ])
+    eq = m.cfg["averaging"]["equivalence"]
+    L += [f"**Equivalent nuclei** (mode `{eq}`; averaged in step 8):", ""]
+    if m.groups:
+        for g in m.groups:
+            on = sorted({attached_heavy(m.mol, a) for a in g if attached_heavy(m.mol, a) is not None})
+            where = f" (on {', '.join(_atom(m, h) for h in on)})" if on and all(m.syms[a] == "H" for a in g) else ""
+            L.append(f"- {', '.join(_atom(m, a) for a in g)}{where}")
+    else:
+        L.append("- none")
+    diastereo = []
+    for a in m.mol.GetAtoms():
+        hs = [n.GetIdx() for n in a.GetNeighbors() if n.GetSymbol() == "H"]
+        if len(hs) == 2 and not any(set(hs) <= set(g) for g in m.groups):
+            diastereo.append(f"{_atom(m, hs[0])}/{_atom(m, hs[1])} on {_atom(m, a.GetIdx())}")
+    if diastereo:
+        L.append(f"- kept separate (diastereotopic): {'; '.join(diastereo)}")
+    L.append("")
+    L.append("**Heavy-atom (HALA) flags:** " + (", ".join(f"{_atom(m, i)} {f}" for i, f in sorted(m.hala.items()))
+                                               or "none") + "")
+    L.append("")
+    L += ["**Basis check** (done before any ORCA job):", ""]
+    brows = []
+    for stage in ("opt", "nmr") + (("couplings",) if m.cfg["couplings"]["enabled"] and not is_ref else ()):
+        sec = m.cfg[stage]
+        meth = (sec["method"] or "").strip()
+        if meth.lower() in COMPOSITE:
+            note = "composite method, own basis, H-Rn"
+        else:
+            cov = coverage(sec["basis"] or "")
+            note = cov[2] + ("" if cov[1] else " (not confirmed)") if cov else "coverage unknown to the script"
+        extra = ", ".join(f"{k}: {v}" for k, v in {**sec.get("element_basis", {}),
+                                                   **{f"{k} ECP": v for k, v in sec.get("element_ecp", {}).items()}}.items())
+        brows.append([stage, f"{meth} {sec['basis']}".strip(), note, extra or "-"])
+    L += _table(["Stage", "Level", "Element coverage", "Per-element basis/ECP"], brows)
+
+    # ---- step 2
+    L += ["## Step 2: Conformer search", ""]
+    ens = m.sroot / DIR_CONF / "ensemble.xyz"
+    notes_f = m.sroot / DIR_CONF / "conformer_notes.json"
+    notes = json.loads(notes_f.read_text()) if notes_f.exists() else {}
+    goat = m.sroot / DIR_CONF / "goat"
+    if m.single:
+        L += ["Skipped: one RDKit structure is used (TMS has a single relevant conformer).", ""]
+    elif (goat / "goat.inp").exists():
+        t = account(goat, "goat")
+        L += [f"Method: ORCA GOAT on the xtb potential. Input line: `{_keywords(goat / 'goat.inp')}`", "",
+              f"GOAT job: {_job_state(goat, 'goat')}, {_min(t) or '?'} min (`{DIR_CONF}/goat/goat.out`)", ""]
+    elif m.cfg["conformers"]["method"] == "rdkit":
+        c = m.cfg["conformers"]
+        L += [f"Method: RDKit ETKDG ({c['rdkit_num_confs']} attempts, pruned at {c['rdkit_prune_rms']} A RMSD), "
+              f"MMFF minimised, kept within {c['rdkit_window']} kcal/mol.", ""]
+    if ens.exists():
+        confs = read_multixyz(ens)
+        if notes and not m.single:
+            L += [f"- structures found: {notes.get('found')}",
+                  f"- dropped because the bonding changed: {len(notes.get('dropped_bonding', []))}"
+                  + (f" (structures {notes['dropped_bonding']})" if notes.get("dropped_bonding") else ""),
+                  f"- sent to DFT (lowest {m.cfg['conformers']['max_conformers']} at most): "
+                  f"{notes.get('sent_to_dft', len(confs))}", ""]
+        summary["conf_dft"] = len(confs)
+        es = [e for e, _, _ in confs]
+        if len(confs) > 1 and all(e is not None for e in es):
+            unit = notes.get("energy_unit", "")
+            f = HARTREE_KCAL if unit.startswith("Eh") else 1.0
+            L += _table(["Conformer", f"Relative energy (kcal/mol, {'xtb' if f != 1 else 'MMFF'})"],
+                        [[f"c{k + 1:03d}", f"{(e - min(es)) * f:.2f}"] for k, e in enumerate(es)])
+    else:
+        L += ["Not reached.", ""]
+
+    # ---- step 3
+    L += ["## Step 3: DFT optimisation and frequencies", ""]
+    ojobs = jobs_of(DIR_OPT, "opt")
+    sel_f = m.sroot / DIR_OPT / "selected.csv"
+    if ojobs:
+        o = m.cfg["opt"]
+        L += [f"Input line: `{_keywords(ojobs[0] / 'opt.inp')}`", "",
+              f"Selection: energy used = {o['energy']}; dropped if more than {o['window']} kcal/mol above the "
+              f"lowest; duplicates = within {o['dedup_energy']} kcal/mol and {o['dedup_rmsd']} A heavy-atom RMSD.", ""]
+        sel = {}
+        if sel_f.exists():
+            with open(sel_f) as fh:
+                sel = {r["conf"]: r for r in csv.DictReader(fh)}
+        rows = []
+        for j in ojobs:
+            t = account(j, "opt")
+            r = sel.get(j.name)
+            en = parse_energies(j / "opt.out") if (j / "opt.out").exists() else {}
+            imag = ", ".join(f"{v:.0f}" for v in en.get("imaginary", [])) or "none"
+            state = _job_state(j, "opt")
+            if r:
+                status = r["status"]
+            elif state == "finished":
+                status = "dropped (bonding changed or no geometry)" if sel else "-"
+            else:
+                status = "dropped (job did not finish)"
+            rows.append([j.name, state, _min(t),
+                         f"{en['electronic']:.6f}" if en.get("electronic") is not None else "",
+                         f"{en['gibbs']:.6f}" if en.get("gibbs") is not None else "",
+                         f"{float(r['rel_kcal']):.2f}" if r else "", imag if state == "finished" else "", status])
+        L += _table(["Conformer", "Job", "Min", "E el (Eh)", "G (Eh)", "Rel. (kcal/mol)", "Imag. freq (cm-1)",
+                     "Selection"], rows)
+        kept = sum(1 for r in sel.values() if r["status"] == "kept")
+        summary["kept"] = kept
+        L += [f"**{kept} of {len(ojobs)} conformer(s) kept** for NMR.", ""]
+        if any(r[6] not in ("none", "") for r in rows):
+            L += ["A conformer with an imaginary frequency is not a true minimum; check it before trusting its "
+                  "weight.", ""]
+    else:
+        L += ["Not reached.", ""]
+
+    # ---- step 4
+    L += ["## Step 4: Boltzmann weights", ""]
+    if res is not None or (is_ref and not error):
+        confs = res["confs"] if res is not None else m.averaged_sigma()[1]
+        key = "G_Eh" if m.cfg["opt"]["energy"] == "gibbs" else "E_el_Eh"
+        e0 = min(float(r[key]) for r in confs)
+        L += [f"From the {'Gibbs free' if key == 'G_Eh' else 'electronic'} energies of step 3 at "
+              f"{m.cfg['temperature']} K, over the conformers whose NMR job finished.", ""]
+        L += _table(["Conformer", "Rel. energy (kcal/mol)", "Weight (%)"],
+                    [[r["conf"], f"{(float(r[key]) - e0) * HARTREE_KCAL:.2f}", f"{100 * r['weight']:.1f}"]
+                     for r in confs])
+    else:
+        L += ["Not reached.", ""]
+
+    # ---- steps 5 and 6
+    for title, stage, name, on in (("Step 5: NMR shieldings", DIR_NMR, "nmr", True),
+                                   ("Step 6: 1H-1H J couplings", DIR_J, "j",
+                                    m.cfg["couplings"]["enabled"] and not is_ref)):
+        L += [f"## {title}", ""]
+        if not on:
+            L += ["Skipped (" + ("not needed for the TMS reference" if is_ref else "COUPLINGS['enabled'] is False")
+                  + ").", ""]
+            continue
+        jobs = jobs_of(stage, name)
+        if not jobs:
+            L += ["Not reached.", ""]
+            continue
+        L += [f"Input line: `{_keywords(jobs[0] / f'{name}.inp')}`", ""]
+        if name == "nmr":
+            L += [f"Nuclei: {', '.join(m.cfg['nmr']['nuclei'])}", ""]
+        else:
+            c = m.cfg["couplings"]
+            L += [f"Terms: {c['terms']}; nuclei: {', '.join(c['nuclei'])}; pairs within {c['r_thresh']} A; "
+                  f"scale factor {c['scale']}", ""]
+        L += _table(["Conformer", "Job", "Min"], [[j.name, _job_state(j, name), _min(account(j, name))]
+                                                   for j in jobs])
+
+    # ---- step 7
+    L += ["## Step 7: Referencing", ""]
+    if is_ref:
+        if not error:
+            sig, _ = m.averaged_sigma()
+            vals = {el: float(np.nanmean([s for s, e in zip(sig, m.syms) if e == el]))
+                    for el in m.cfg["nmr"]["nuclei"] if any(e == el for e in m.syms)}
+            L += ["Averaged reference shieldings used for the shift scale of every molecule in "
+                  f"{m.solvent or 'gas phase'}: " + ", ".join(f"sigma({k}) = {v:.3f} ppm" for k, v in vals.items()),
+                  ""]
+        else:
+            L += ["Not reached.", ""]
+    elif tms is not None:
+        given = m.cfg["reference"]["tms_sigma"]
+        scal = m.cfg["reference"]["scaling"]
+        rows = []
+        for el in (e for e in m.cfg["nmr"]["nuclei"] if e in m.syms):
+            if el in scal:
+                p = scal[el]
+                rows.append([el, "linear scaling", f"slope {p['slope']}, intercept {p['intercept']}",
+                             "delta = (intercept - sigma) / (-slope)"])
+            elif el in tms:
+                comp, _, dref = REF_COMPOUNDS[el]
+                if el in given:
+                    rows.append([el, "TMS", f"sigma(TMS) = {tms[el]:.3f} ppm, from settings", "delta = sigma(TMS) - sigma"])
+                elif dref:
+                    rows.append([el, comp, f"sigma({comp}) + ({dref}) = {tms[el]:.3f} ppm, computed "
+                                           f"({ref_name(comp, m.solvent)})",
+                                 f"delta = sigma({comp}) - sigma + ({dref})"])
+                else:
+                    rows.append([el, comp, f"sigma({comp}) = {tms[el]:.3f} ppm, computed ({ref_name(comp, m.solvent)})",
+                                 f"delta = sigma({comp}) - sigma"])
+        L += _table(["Nucleus", "Method", "Value", "Formula"], rows)
+    else:
+        L += ["Not reached.", ""]
+
+    # ---- step 8
+    L += ["## Step 8: Averaging and results", ""]
+    if res is not None:
+        L += ["Shieldings and couplings were Boltzmann-averaged with the step 4 weights, then averaged over the "
+              "equivalent nuclei of step 1, then referenced as in step 7.", "",
+              f"Shifts are {res['ref_label']}.", "", "```"] + res["lines"] + ["```", ""]
+        if res.get("rows") is not None:
+            L += ["Comparison with experiment (`comparison.csv`):", "", "```"] + res["summary_lines"][4:] + ["```", ""]
+        files = sorted(p.name for p in (m.root / "results").iterdir() if p.name != "step_report.md")
+        L += ["Files in `results/`: " + ", ".join(f"`{f}`" for f in files), ""]
+    elif is_ref and not error:
+        L += ["No results folder for the reference; its shieldings are used in step 7 of each molecule.", ""]
+    else:
+        L += ["Not reached.", ""]
+
+    L += [f"Total ORCA time for this molecule: {summary['minutes']:.1f} min over {summary['jobs_total']} job(s), "
+          f"{summary['jobs_done']} finished normally.", ""]
+    out_dir = m.d("results") if not is_ref else m.root
+    (out_dir / "step_report.md").write_text("\n".join(L), encoding="utf-8")
+    summary["path"] = out_dir / "step_report.md"
+    summary["status"] = "stopped" if error else "finished"
+    return summary
+
+
+def write_run_report(cfg, summaries: list, errors: list, started: float) -> Path:
+    wd = Path(cfg["workdir"])
+    o = cfg["orca"]
+    L = ["# Run report", "",
+         f"Started {datetime.datetime.fromtimestamp(started):%Y-%m-%d %H:%M}, finished "
+         f"{datetime.datetime.now():%Y-%m-%d %H:%M} ({(time.time() - started) / 60:.1f} min wall time).", "",
+         f"- Script: `{Path(__file__).resolve()}`",
+         f"- Work folder: `{wd}`",
+         f"- ORCA: `{o['command']}`, serial jobs (1 core each, no MPI), {o['parallel_jobs']} job(s) at a time, "
+         f"{o['maxcore']} MB per job",
+         f"- Preset: {PRESET or 'none (settings as written)'}",
+         f"- Conformers: {cfg['conformers']['method']}, at most {cfg['conformers']['max_conformers']}",
+         "- Optimisation: " + " ".join(x for x in (cfg["opt"]["method"], cfg["opt"]["basis"], cfg["opt"]["keywords"]) if x)
+         + ", "
+         f"window {cfg['opt']['window']} kcal/mol",
+         f"- NMR: {cfg['nmr']['method']} {cfg['nmr']['basis']}, nuclei {', '.join(cfg['nmr']['nuclei'])}",
+         "- Couplings: " + (f"{cfg['couplings']['method']} {cfg['couplings']['basis']}, {cfg['couplings']['terms']}"
+                            if cfg["couplings"]["enabled"] else "off"),
+         f"- Experimental data: {cfg['experimental'] or 'none'}", ""]
+    L += _table(["Molecule", "SMILES", "Solvent", "Status", "Conformers to DFT", "Kept for NMR",
+                 "ORCA jobs finished", "ORCA time (min)", "Report"],
+                [[s["name"], f"`{s['smiles']}`", s["solvent"], s["status"], s["conf_dft"], s["kept"],
+                  f"{s['jobs_done']}/{s['jobs_total']}", f"{s['minutes']:.1f}",
+                  f"`{s['path'].relative_to(wd)}`"] for s in summaries])
+    total = sum(s["minutes"] for s in summaries)
+    L += [f"Total ORCA time: {total:.1f} min (sum over all jobs; jobs that ran in parallel overlap).", ""]
+    if errors:
+        L += ["## Problems", ""] + [f"- {e}" for e in errors] + [""]
+    p = wd / "run_report.md"
+    p.write_text("\n".join(L), encoding="utf-8")
+    return p
+
+
+# ================================================================================ actions
+def _needs_tms(cfg) -> bool:
+    return any(el not in cfg["reference"]["tms_sigma"] for el in cfg["nmr"]["nuclei"])
+
+
+def _elements_of(spec) -> set:
+    smi = spec if isinstance(spec, str) else spec["smiles"]
+    mol = Chem.MolFromSmiles(smi)
+    return {a.GetSymbol() for a in Chem.AddHs(mol).GetAtoms()} if mol is not None else set()
+
+
+def _needed_refs(cfg) -> list:
+    """[(compound, solvent)] reference molecules this run needs."""
+    out = []
+    for spec in cfg["molecules"].values():
+        solv = _solvent_of(cfg, spec)
+        els = _elements_of(spec)
+        for el in cfg["nmr"]["nuclei"]:
+            if el in cfg["reference"]["tms_sigma"] or el not in els:
+                continue
+            key = (REF_COMPOUNDS[el][0], solv)
+            if key not in out:
+                out.append(key)
+    return out
+
+
+def _solvent_of(cfg, spec) -> str:
+    if isinstance(spec, dict) and "solvent" in spec:
+        return spec["solvent"] or ""
+    return cfg["solvent"] or ""
+
+
+def _tms_refs(cfg, mols=None) -> dict:
+    """One reference molecule per (reference compound, solvent, level) used: TMS, and CFCl3 / CH3NO2 / PH3 when
+    19F / 15N / 31P are asked for and present. References need no couplings. Key: (compound, solvent, level)."""
+    smiles = {c: smi for c, smi, _ in REF_COMPOUNDS.values()}
+    if mols is None:
+        refcfg = copy.deepcopy(cfg)
+        refcfg["couplings"]["enabled"] = False
+        return {(comp, solv, ""): Molecule(refcfg, ref_name(comp, solv), {"smiles": smiles[comp], "solvent": solv},
+                                           single_conformer=True)
+                for comp, solv in _needed_refs(cfg)}
+    refs = {}
+    for m in mols:
+        for el in m.cfg["nmr"]["nuclei"]:
+            if el in m.cfg["reference"]["tms_sigma"] or el not in m.syms:
+                continue
+            comp = REF_COMPOUNDS[el][0]
+            key = (comp, m.solvent, m.level)
+            if key in refs:
+                continue
+            refcfg = copy.deepcopy(m.cfg)
+            refcfg["couplings"]["enabled"] = False
+            if not m.level:
+                refs[key] = Molecule(refcfg, ref_name(comp, m.solvent), {"smiles": smiles[comp], "solvent": m.solvent},
+                                     single_conformer=True)
+            else:
+                shared = f"{comp}-reference/" + "/".join(m.sroot.relative_to(Path(cfg["workdir"])).parts[1:])
+                name = shared + "/" + m.root.name
+                r = Molecule(refcfg, name, {"smiles": smiles[comp], "solvent": m.solvent}, single_conformer=True,
+                             shared=shared)
+                r.level, r.group = m.level, m.group
+                refs[key] = r
+    return refs
+
+
+_SHARED_LOCKS = {}
+_SHARED_LOCKS_LOCK = threading.Lock()
+
+
+def _shared_lock(path: Path):
+    with _SHARED_LOCKS_LOCK:
+        return _SHARED_LOCKS.setdefault(str(path), threading.Lock())
+
+
+def _run_stages(m: Molecule):
+    """All ORCA stages for one molecule. Returns an error message, or None if it finished."""
+    try:
+        progress_state(m.name, "running")
+        for stage in STAGES:
+            if m.sroot != m.root and stage in ("conformers", "opt", "couplings"):
+                with _shared_lock(m.sroot):      # one molecule at a time; the others then re-use its jobs
+                    getattr(m, stage)()
+            else:
+                getattr(m, stage)()
+        progress_state(m.name, "finished")
+        log(f"== {m.name}: all ORCA stages finished")
+        return None
+    except Exception as e:
+        msg = str(e)
+        if msg.startswith(m.name + ":"):
+            msg = msg[len(m.name) + 1:].strip()
+        progress_state(m.name, "failed")
+        log(f"!! {m.name} stopped: {msg}")
+        return f"{m.name}: {msg}"
+
+
+def _step_reports(cfg, all_mols, refs, errors, results, tms_used, started) -> None:
+    """Write step_report.md for every molecule and run_report.md (WRITE_STEP_REPORT)."""
+    if not globals().get("WRITE_STEP_REPORT", False):
+        return
+    summaries = []
+    err_of = {e.split(":", 1)[0]: e.split(":", 1)[1].strip() for e in errors}
+    items = [(m, False) for m in all_mols.values()] + [(r, True) for r in refs.values()]
+    for m, is_ref in items:
+        err = err_of.get(m.name)
+        if err is None and not is_ref and m.name not in results:
+            err = f"not reported because a reference molecule in {m.solvent or 'gas phase'} did not finish"
+        try:
+            summaries.append(write_step_report(cfg, m, err, tms_used.get(m.name), results.get(m.name), is_ref))
+        except Exception as e:
+            log(f"  (step report for {m.name} could not be written: {e})")
+    try:
+        p = write_run_report(cfg, summaries, errors, started)
+        log(f"Step reports: results/step_report.md in each molecule folder, and {p}")
+    except Exception as e:
+        log(f"  (run report could not be written: {e})")
+
+
+def action_run(cfg) -> int:
+    global _ORCA_SLOTS
+    started = time.time()
+    preflight(cfg)
+    _ORCA_SLOTS = threading.BoundedSemaphore(cfg["orca"]["parallel_jobs"])
+    _quiet_windows_errors()
+    ram = _ram()
+    need = cfg["orca"]["parallel_jobs"] * cfg["orca"]["maxcore"] / 1000
+    if ram:
+        log(f"RAM         : {ram[0]:.1f} GB total, {ram[1]:.1f} GB free; MAX_PARALLEL_JOBS x MAXCORE = {need:.1f} GB")
+        if need > 0.6 * ram[0]:
+            log("  WARNING: ORCA often uses more than MAXCORE (frequency steps especially). With this many jobs "
+                "at once Windows may run out of RAM and swap to disk, which looks like a freeze at 0 % CPU. "
+                "Lower MAX_PARALLEL_JOBS or MAXCORE.")
+    Path(cfg["workdir"]).mkdir(parents=True, exist_ok=True)
+    log(f"Work folder : {cfg['workdir']}")
+    log(f"ORCA        : {cfg['orca']['command']}  (serial jobs, {cfg['orca']['parallel_jobs']} at a time)")
+    log(f"Levels      : opt {cfg['opt']['method']} {cfg['opt']['basis']} | nmr {cfg['nmr']['method']} "
+        f"{cfg['nmr']['basis']}" + (f" | J {cfg['couplings']['method']} {cfg['couplings']['basis']}"
+                                    if cfg["couplings"]["enabled"] else "")
+        + (f"   (preset {PRESET})" if PRESET else ""))
+    all_mols = {}
+    bench = benchmark_mode(cfg)
+    for c in combinations(cfg):
+        s = c["spec"]
+        log(f"== {c['name']}: {s if isinstance(s, str) else s['smiles']}")
+        mo = Molecule(c["cfg"], c["name"], s, shared=c["shared"])
+        mo.group, mo.level = c["group"], c["level"]
+        all_mols[c["name"]] = mo
+    if bench:
+        log(f"Benchmark: {len(cfg['base_molecules'])} molecule(s) x levels -> {len(all_mols)} combination(s); "
+            f"geometries and J couplings are shared between NMR levels")
+    refs = _tms_refs(cfg, list(all_mols.values()) if bench else None)
+    everything = list(all_mols.values()) + list(refs.values())
+    log(f"\nRunning {len(everything)} molecule(s) side by side"
+        + (f" (incl. reference(s): {', '.join(r.name for r in refs.values())})" if refs else "") + "\n")
+    # RDKit steps (3D structure, RDKit conformers) run here, one molecule at a time, before any thread
+    # starts: RDKit installs its own Ctrl+C handler while it embeds, and doing that from several
+    # threads at once leaves Ctrl+C dead for the rest of the run.
+    prep_errors = []
+    for m in list(everything):
+        try:
+            m.setup()
+            if m.single or m.cfg["conformers"]["method"] == "rdkit":
+                m.conformers()
+        except Exception as e:
+            msg = str(e)
+            if msg.startswith(m.name + ":"):
+                msg = msg[len(m.name) + 1:].strip()
+            log(f"!! {m.name} stopped: {msg}")
+            prep_errors.append(f"{m.name}: {msg}")
+            everything.remove(m)
+    try:
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+    except (ValueError, OSError):
+        pass
+    _RUN_START[0] = started
+    progress_init([m.name for m in everything],
+                  {m.name: bool(m.cfg["couplings"]["enabled"] and not m.single) for m in everything})
+    threading.Thread(target=_monitor, daemon=True).start()
+    ex = ThreadPoolExecutor(max_workers=max(1, len(everything)))
+    futs = [ex.submit(_run_stages, m) for m in everything]
+    try:
+        # wait in short steps: on Windows a wait without a timeout cannot be interrupted with Ctrl+C
+        while not all(f.done() for f in futs):
+            time.sleep(1)
+    except KeyboardInterrupt:
+        _ABORT.set()
+        log("\nCtrl+C: stopping all running ORCA jobs ...")
+        kill_all_running()
+        ex.shutdown(wait=True)
+        raise
+    finally:
+        _STOP_MONITOR.set()
+        time.sleep(0.2)
+        with _LOG_LOCK:
+            _bar_clear()
+            _BAR["text"] = ""
+            sys.stdout.flush()
+    ex.shutdown(wait=True)
+    log(_status_block())
+    errors = prep_errors + [e for e in (f.result() for f in futs) if e]
+    mols = dict(all_mols)
+    results, tms_used = {}, {}
+    if errors:
+        log("\nSome molecules did not finish:\n  " + "\n  ".join(errors))
+        log("Fix the cause (see the .out file named above) and press Run again; finished jobs are reused.")
+        failed_refs = {(s, lv) for (_, s, lv), r in refs.items() if any(e.startswith(r.name + ":") for e in errors)}
+        mols = {n: m for n, m in mols.items()
+                if not any(e.startswith(n + ":") for e in errors) and (m.solvent, m.level) not in failed_refs}
+        if not mols:
+            _step_reports(cfg, all_mols, refs, errors, results, tms_used, started)
+            return 1
+        log(f"Writing results for the ones that finished: {', '.join(mols)}")
+    for n, m in mols.items():
+        tms = tms_reference(m.cfg, refs, m.solvent, m.level)
+        tms_used[n] = tms
+        log(f"\n== results {n}  (reference sigma in {m.solvent or 'gas phase'}: "
+            + ", ".join(f"{k} {v:.3f}" for k, v in tms.items()) + ")")
+        results[n] = report(m.cfg, m, tms)
+        results[n]["level"] = m.level
+    write_combined(cfg, results, mols)
+    _step_reports(cfg, all_mols, refs, errors, results, tms_used, started)
+    log(f"\nDone. Results in {Path(cfg['workdir']) / '<name>' / 'results'}  and  candidates_*.png in "
+        f"{cfg['workdir']}")
+    return 1 if errors else 0
+
+
+def action_status(cfg) -> int:
+    names = list(cfg["molecules"]) + [ref_name(c, s) for c, s in _needed_refs(cfg)]
+    for n in names:
+        root = Path(cfg["workdir"]) / n
+        log(f"== {n}")
+        for stage, name in ((DIR_CONF + "/goat", "goat"), (DIR_OPT, "opt"), (DIR_NMR, "nmr"), (DIR_J, "j")):
+            ins = sorted((root / stage).glob(f"**/{name}.inp"))
+            if not ins:
+                continue
+            done = sum(terminated_normally(i.with_suffix(".out")) for i in ins)
+            started = sum(i.with_suffix(".out").exists() for i in ins)
+            log(f"  {name:5s} {done}/{len(ins)} finished, {started - done} started but not finished")
+    return 0
+
+
+def action_parse(path: str) -> int:
+    out = Path(path)
+    if not out.is_file():
+        log(f"PARSE_FILE not found: {out!s}")
+        return 1
+    log(f"terminated normally: {terminated_normally(out)}")
+    en = parse_energies(out)
+    log(f"electronic: {en['electronic']}  gibbs: {en['gibbs']}  imaginary: {en['imaginary']}")
+    n = 10000
+    try:
+        J = parse_couplings(out, n)
+        for i, j in zip(*np.where(np.triu(~np.isnan(J), 1))):
+            log(f"  J({i},{j}) = {J[i, j]:8.3f} Hz")
+    except ValueError as e:
+        log(f"couplings: {e}")
+    try:
+        sig = parse_shieldings(out, n)
+        for i, s in enumerate(sig):
+            if s == s:
+                log(f"  atom {i:4d}  sigma {s:10.3f}")
+    except ValueError as e:
+        log(f"shieldings: {e}")
+    return 0
+
+
+def action_presets() -> int:
+    for name, p in PRESETS.items():
+        o, n = p["settings"]["opt"], p["settings"]["nmr"]
+        log(f"{name:10s} {p['about']}")
+        log(f"{'':10s}   opt: ! {o['method']} {o['basis']}".rstrip())
+        log(f"{'':10s}   nmr: ! {n['method']} {n['basis']}".rstrip())
+    return 0
+
+
+def main() -> int:
+    act = ACTION.strip().lower()
+    if act == "presets":
+        return action_presets()
+    if act == "parse":
+        return action_parse(PARSE_FILE)
+    try:
+        cfg = build_config()
+        if act == "status":
+            return action_status(cfg)
+        if act == "run":
+            return action_run(cfg)
+        log(f"Unknown ACTION {ACTION!r}: use run, status, parse or presets")
+        return 1
+    except (ValueError, FileNotFoundError, RuntimeError) as e:
+        log(f"\nERROR: {e}")
+        return 1
+    except KeyboardInterrupt:
+        _ABORT.set()
+        kill_all_running()
+        log("\nStopped. Running ORCA jobs were ended; finished jobs are kept. Press Run again to resume.")
+        return 1
+    except Exception:
+        traceback.print_exc()
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
