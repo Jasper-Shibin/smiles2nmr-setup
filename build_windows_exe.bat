@@ -43,7 +43,7 @@ echo [4/5] Building dist\smiles2nmr_setup\smiles2nmr_setup.exe ...
     --collect-all rdkit --collect-submodules PIL --hidden-import numpy ^
     --hidden-import matplotlib.pyplot --hidden-import matplotlib.backends.backend_agg ^
     --collect-submodules openpyxl ^
-    --add-data "smiles2nmr_vscode.py;." smiles2nmr_gui.py
+    --icon assets\logo.ico --add-data "assets;assets" --add-data "smiles2nmr_vscode.py;." smiles2nmr_gui.py
 if errorlevel 1 goto :failed
 rem the pipeline next to the .exe is the one that is used, so it can be updated without a rebuild
 copy /y smiles2nmr_vscode.py "dist\smiles2nmr_setup\" >nul

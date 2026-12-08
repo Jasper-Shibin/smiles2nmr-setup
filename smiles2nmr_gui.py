@@ -270,6 +270,38 @@ def join_level(method: str, basis: str) -> str:
 # =================================================================================================
 #  Loading the pipeline and turning the window's settings into pipeline settings
 # =================================================================================================
+def logo_file(name: str):
+    """The app logo (assets/<name>) next to the script or inside the .exe, or None."""
+    dirs = [HERE / "assets", HERE]
+    if FROZEN and hasattr(sys, "_MEIPASS"):
+        dirs.insert(0, Path(sys._MEIPASS) / "assets")
+    for d in dirs:
+        if (d / name).is_file():
+            return d / name
+    return None
+
+
+def set_app_icon(win):
+    """Window and taskbar icon. Never stops the program if the logo is missing."""
+    try:
+        if sys.platform == "win32":
+            import ctypes   # own taskbar button instead of Python's
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("smiles2nmr.setup")
+            ico = logo_file("logo.ico")
+            if ico:
+                win.iconbitmap(default=str(ico))
+        png = logo_file("logo.png")
+        if png:
+            import tkinter as tk
+            win._app_icon = [tk.PhotoImage(file=str(png))]
+            small = logo_file("logo_64.png")
+            if small:
+                win._app_icon.append(tk.PhotoImage(file=str(small)))
+            win.iconphoto(True, *win._app_icon)
+    except Exception:
+        pass
+
+
 def find_pipeline() -> Path:
     """The pipeline next to this program wins (so you can update it without rebuilding the .exe);
     the copy bundled inside the .exe is the fallback."""
@@ -668,6 +700,7 @@ def run_gui() -> None:
 
     root = tk.Tk()
     root.title(APP_NAME)
+    set_app_icon(root)
     root.geometry("1180x800")
     root.minsize(980, 660)
 

@@ -15,6 +15,7 @@ OutputBaseFilename=smiles2nmr_setup_installer
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=assets\logo.ico
 UninstallDisplayIcon={app}\smiles2nmr_setup.exe
 
 [Tasks]
