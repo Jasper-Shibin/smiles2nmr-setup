@@ -1,0 +1,46 @@
+name: Build Windows installer
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install build packages
+        run: python -m pip install rdkit numpy pillow matplotlib openpyxl pyinstaller
+      - name: Fetch xtb 6.7.1 (SHA-256 checked)
+        run: python smiles2nmr_gui.py --fetch-xtb xtb_bundle
+      - name: PyInstaller
+        run: >
+          pyinstaller --noconfirm --windowed --name smiles2nmr_setup
+          --collect-all rdkit --collect-submodules PIL --hidden-import numpy
+          --hidden-import matplotlib.pyplot --hidden-import matplotlib.backends.backend_agg
+          --collect-submodules openpyxl --add-data "smiles2nmr_vscode.py;." smiles2nmr_gui.py
+      - name: Copy pipeline, xtb and licences into the program folder
+        shell: pwsh
+        run: |
+          Copy-Item smiles2nmr_vscode.py dist\smiles2nmr_setup\
+          Copy-Item -Recurse xtb_bundle dist\smiles2nmr_setup\xtb
+          Copy-Item -Recurse xtb_license dist\smiles2nmr_setup\xtb_license
+          Copy-Item README_GUI.md dist\smiles2nmr_setup\
+      - name: Smoke test (frozen worker, RDKit, no ORCA)
+        shell: pwsh
+        run: |
+          python -c "import importlib.util as u;s=u.spec_from_file_location('p','smiles2nmr_vscode.py');m=u.module_from_spec(s);s.loader.exec_module(m);print('pipeline imports OK')"
+          if (!(Test-Path dist\smiles2nmr_setup\smiles2nmr_setup.exe)) { exit 1 }
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (!(Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (!$iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smiles2nmr_setup_installer
+          path: installer_output/*.exe
