@@ -2170,6 +2170,342 @@ def run_gui() -> None:
     cv.bind("<Configure>", lambda _: draw3d())
     nb.bind("<<NotebookTabChanged>>", lambda _: nb.select() == str(t7) and not S3["files"] and scan3d(), add="+")
 
+    # ============ tab 8: interactive spectra
+    t8 = ttk.Frame(nb)
+    nb.add(t8, text="  8  Spectra  ")
+    SV = {"kind": tk.StringVar(value="1H"), "mhz": tk.StringVar(value=str(settings.get("mhz", 400))),
+          "lw": tk.StringVar(value=""), "exp": tk.BooleanVar(value=True), "stack": tk.BooleanVar(value=True),
+          "sticks": tk.BooleanVar(value=False)}
+    LW_DEFAULT = {"1H": ("1.0", "Hz"), "13C": ("0.08", "ppm"), "IR": ("20", "cm-1"), "Raman": ("20", "cm-1"),
+                  "UV-Vis": ("0.25", "eV"), "ECD": ("0.25", "eV")}
+    side = ttk.Frame(t8)
+    side.pack(side="left", fill="y", padx=(8, 4), pady=8)
+    ttk.Label(side, text="Candidates (Ctrl+click for several)").pack(anchor="w")
+    sv_list = tk.Listbox(side, selectmode="extended", exportselection=False, width=38, height=12)
+    sv_list.pack(fill="x")
+    ttk.Button(side, text="Reload from working folder", command=lambda: sv_scan()).pack(fill="x", pady=(4, 8))
+    ttk.Label(side, text="Spectrum").pack(anchor="w")
+    sv_kind = ttk.Combobox(side, textvariable=SV["kind"], state="readonly", width=12,
+                           values=["1H", "13C", "IR", "Raman", "UV-Vis", "ECD"])
+    sv_kind.pack(anchor="w")
+    mf = ttk.Frame(side)
+    mf.pack(anchor="w", pady=(8, 0))
+    ttk.Label(mf, text="Spectrometer").pack(side="left")
+    ttk.Combobox(mf, textvariable=SV["mhz"], width=6, values=["60", "300", "400", "500", "600", "700", "800", "900"]).pack(
+        side="left", padx=4)
+    ttk.Label(mf, text="MHz").pack(side="left")
+    lf_ = ttk.Frame(side)
+    lf_.pack(anchor="w", pady=(6, 0))
+    ttk.Label(lf_, text="Line width").pack(side="left")
+    ttk.Entry(lf_, textvariable=SV["lw"], width=7).pack(side="left", padx=4)
+    lw_unit = ttk.Label(lf_, text="Hz")
+    lw_unit.pack(side="left")
+    ttk.Checkbutton(side, text="Experimental lines (from tab 3)", variable=SV["exp"]).pack(anchor="w", pady=(8, 0))
+    ttk.Checkbutton(side, text="Stack candidates (off = overlay)", variable=SV["stack"]).pack(anchor="w")
+    ttk.Checkbutton(side, text="Show stick lines", variable=SV["sticks"]).pack(anchor="w")
+    ttk.Button(side, text="Draw", command=lambda: sv_draw()).pack(fill="x", pady=(8, 2))
+    ttk.Button(side, text="Export CSV...", command=lambda: sv_export()).pack(fill="x", pady=2)
+    ttk.Button(side, text="Save picture...", command=lambda: sv_save()).pack(fill="x", pady=2)
+    sv_note = ttk.Label(side, style="Hint.TLabel", wraplength=260, justify="left",
+                        text="Use the toolbar under the plot to zoom (magnifier: drag a box) and pan (arrows); the "
+                             "house button resets. Point at a peak to see which atom it is; click to keep the label.")
+    sv_note.pack(anchor="w", pady=8)
+    plot_frame = ttk.Frame(t8)
+    plot_frame.pack(side="left", fill="both", expand=True, padx=(4, 8), pady=8)
+    SVS = {"files": [], "data": [], "fig": None, "canvas": None, "ax": None, "peaks": [], "curves": [], "ann": None,
+           "pinned": []}
+
+    def sv_setup():
+        if SVS["fig"] is not None:
+            return True
+        try:
+            import matplotlib
+            matplotlib.use("TkAgg")
+            from matplotlib.figure import Figure
+            from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+        except Exception as e:
+            ttk.Label(plot_frame, text=f"matplotlib is needed for the spectrum viewer ({e}).").pack()
+            return False
+        fig = Figure(figsize=(8, 5), dpi=100)
+        canvas = FigureCanvasTkAgg(fig, master=plot_frame)
+        tb = NavigationToolbar2Tk(canvas, plot_frame, pack_toolbar=False)
+        tb.update()
+        tb.pack(side="bottom", fill="x")
+        canvas.get_tk_widget().pack(side="top", fill="both", expand=True)
+        SVS.update(fig=fig, canvas=canvas)
+        canvas.mpl_connect("motion_notify_event", sv_hover)
+        canvas.mpl_connect("button_press_event", sv_click)
+        return True
+
+    def sv_scan():
+        wd = Path(V["working_dir"].get().strip() or ".")
+        files = sorted(wd.glob("**/results/spectra.json")) if wd.is_dir() else []
+        SVS["files"] = files
+        sv_list.delete(0, "end")
+        for f in files:
+            sv_list.insert("end", f.parent.parent.relative_to(wd).as_posix())
+        if files and not sv_list.curselection():
+            sv_list.selection_set(0, min(len(files), 4) - 1)
+        if not files:
+            sv_note.configure(text="No spectra in this working folder yet: they appear after a finished run "
+                                   "(results\\spectra.json).")
+        sv_draw()
+
+    def sv_kind_changed(*_):
+        v, u = LW_DEFAULT[SV["kind"].get()]
+        SV["lw"].set(v)
+        lw_unit.configure(text=u)
+        sv_draw()
+
+    SV["kind"].trace_add("write", sv_kind_changed)
+
+    def _num(var, default):
+        try:
+            return float(var.get())
+        except ValueError:
+            return default
+
+    def _h_lines(H, mhz):
+        """First-order multiplet lines [(ppm, intensity, env)] at this spectrometer frequency."""
+        from math import comb
+        out = []
+        for e in H:
+            lines = [(0.0, float(e["n"]))]
+            for j, n, _ in e["couplings"]:
+                new = []
+                for off, inten in lines:
+                    for k in range(n + 1):
+                        new.append((off + (k - n / 2.0) * j, inten * comb(n, k) / 2 ** n))
+                lines = new
+            out += [(e["delta"] + off / mhz, inten, e) for off, inten in lines]
+        return out
+
+    def _mult_text(e):
+        if not e["couplings"]:
+            return "s"
+        letters = {1: "d", 2: "t", 3: "q", 4: "quint", 5: "sext", 6: "sept"}
+        cs = sorted(e["couplings"], key=lambda c: -abs(c[0]))
+        return "".join(letters.get(n, "m") for _, n, _ in cs[:3]) + ("..." if len(cs) > 3 else "") + \
+            ", J = " + ", ".join(f"{abs(j):.1f}" for j, _, _ in cs[:4]) + " Hz"
+
+    def sv_curves(d, kind, mhz, lw):
+        """(x, y, peaks) for one candidate; peaks = [(x, height, label)]."""
+        import numpy as _np
+        if kind == "1H":
+            if not d["H"]:
+                return None
+            lines = _h_lines(d["H"], mhz)
+            lo, hi = min(p for p, _, _ in lines) - 0.5, max(p for p, _, _ in lines) + 0.5
+            x = _np.arange(lo, hi, 0.1 / mhz)
+            y = mod._lorentz(x, [p for p, _, _ in lines], [i for _, i, _ in lines], lw / mhz)
+            peaks = [(e["delta"], float(_np.interp(e["delta"], x, y)),
+                      f"{e['name']}  {e['delta']:.2f} ppm  {e['n']}H, {_mult_text(e)}") for e in d["H"]]
+            return x, y, peaks
+        if kind == "13C":
+            cs = d["nuclei"].get("C") or []
+            if not cs:
+                return None
+            pos = [c["delta"] for c in cs]
+            x = _np.arange(min(pos) - 5, max(pos) + 5, 0.005)
+            y = mod._lorentz(x, pos, [1.0] * len(pos), lw)
+            return x, y, [(c["delta"], float(_np.interp(c["delta"], x, y)), f"{c['name']}  {c['delta']:.1f} ppm")
+                          for c in cs]
+        key = {"IR": "ir", "Raman": "raman", "UV-Vis": "uv", "ECD": "ecd"}[kind]
+        st = d["sticks"].get(key)
+        if not st:
+            return None
+        if kind in ("IR", "Raman"):
+            x, y = mod._ir_curve([(a, b) for a, b in st], lw, 0.0 if kind == "Raman" else 400.0, 4000.0)
+            top = sorted(st, key=lambda t: -t[1])[:40]
+            return x, y, [(a, float(_np.interp(a, x, y)), f"{a:.0f} cm-1, intensity {b:.1f}") for a, b in top]
+        fn = mod.uv_curve if kind == "UV-Vis" else mod.ecd_curve
+        x, y = fn([tuple(v) for v in st], lw)
+        o = _np.argsort(x)
+        x, y = x[o], y[o]
+        return x, y, [(nm, float(_np.interp(nm, x, y)), f"{nm:.0f} nm ({ev:.2f} eV), "
+                       + ("f" if kind == "UV-Vis" else "R") + f" = {v:.4g}") for ev, nm, v in st]
+
+    def sv_selected():
+        out = []
+        for i in sv_list.curselection():
+            try:
+                out.append(json.loads(SVS["files"][i].read_text(encoding="utf-8")))
+            except Exception:
+                pass
+        return out
+
+    def sv_draw():
+        if not sv_setup():
+            return
+        fig = SVS["fig"]
+        fig.clear()
+        ax = fig.add_subplot(111)
+        SVS.update(ax=ax, peaks=[], curves=[], ann=None, pinned=[])
+        kind = SV["kind"].get()
+        mhz = _num(SV["mhz"], 400.0)
+        lw = _num(SV["lw"], float(LW_DEFAULT[kind][0]))
+        ds = sv_selected()
+        if not ds:
+            ax.text(0.5, 0.5, "Pick one or more candidates on the left", ha="center", va="center",
+                    transform=ax.transAxes, color="0.4")
+            SVS["canvas"].draw_idle()
+            return
+        nmr = kind in ("1H", "13C")
+        off = 0.0
+        drawn = 0
+        for d in ds:
+            c = sv_curves(d, kind, mhz, lw)
+            if c is None:
+                continue
+            x, y, peaks = c
+            if nmr and SV["stack"].get():
+                y = y / (y.max() or 1)
+            label = d["name"].replace("/", " / ")
+            line, = ax.plot(x, y + off, lw=1.1, label=label)
+            SVS["curves"].append((label, x, y + off))
+            for px, h, txt in peaks:
+                SVS["peaks"].append((px, h / ((c[1].max() or 1) if nmr and SV["stack"].get() else 1) + off,
+                                     f"{label}: {txt}"))
+            if SV["sticks"].get():
+                if kind == "1H":
+                    ls = _h_lines(d["H"], mhz)
+                    mx = max(i for _, i, _ in ls)
+                    ax.vlines([p for p, _, _ in ls], off, [off + 0.9 * i / mx for _, i, _ in ls], color=line.get_color(),
+                              lw=0.6, alpha=0.6)
+                elif kind == "13C":
+                    ax.vlines([c_["delta"] for c_ in d["nuclei"].get("C", [])], off, off + 0.9, color=line.get_color(),
+                              lw=0.6, alpha=0.6)
+            drawn += 1
+            if nmr and SV["stack"].get():
+                off += 1.15
+        if not drawn:
+            ax.text(0.5, 0.5, f"No {kind} data for these candidates (switch it on in tab 2, step 6, and run).",
+                    ha="center", va="center", transform=ax.transAxes, color="0.4")
+        if SV["exp"].get() and nmr:
+            nuc = "H" if kind == "1H" else "C"
+            ex = {}
+            for d in ds:
+                for v, lab in d["exp"].get(nuc, []):
+                    ex[(v, lab)] = 1
+            if not ex:
+                try:
+                    for r in parse_exp_text(exp_box.get("1.0", "end")):
+                        if r[0] == nuc:
+                            ex[(float(r[2]), r[3] or r[1])] = 1
+                except Exception:
+                    pass
+            if ex:
+                lo = -0.35 if SV["stack"].get() else -0.1 * max((c[2].max() for c in SVS["curves"]), default=1)
+                ax.vlines([v for v, _ in ex], lo, 0, color="black", lw=1.2, label="experiment")
+                for v, lab in ex:
+                    SVS["peaks"].append((v, lo, f"experiment: {lab}  {v:.2f} ppm"))
+        if nmr:
+            ax.invert_xaxis()
+            ax.set_xlabel("chemical shift (ppm)")
+            ax.set_yticks([])
+            ttl = f"{kind} at {mhz:.0f} MHz, line width {lw:g} {LW_DEFAULT[kind][1]}" if kind == "1H" else \
+                f"13C (proton-decoupled), line width {lw:g} ppm"
+        elif kind in ("IR", "Raman"):
+            ax.invert_xaxis()
+            ax.set_xlabel("wavenumber (cm$^{-1}$)" if kind == "IR" else "Raman shift (cm$^{-1}$)")
+            ax.set_ylabel("intensity (broadened)")
+            ttl = f"{kind}, line width {lw:g} cm-1"
+        else:
+            ax.set_xlabel("wavelength (nm)")
+            ax.set_ylabel(r"$\varepsilon$ (L mol$^{-1}$ cm$^{-1}$)" if kind == "UV-Vis" else r"$\Delta\varepsilon$")
+            ax.set_xlim(150, 500)
+            if kind == "ECD":
+                ax.axhline(0, color="0.5", lw=0.7)
+            ttl = f"{kind}, Gaussian half-width {lw:g} eV"
+        ax.set_title(ttl, fontsize=10)
+        if drawn > 1 or (SV["exp"].get() and nmr):
+            ax.legend(fontsize=8, loc="upper left")
+        fig.tight_layout()
+        SVS["canvas"].draw_idle()
+
+    def _nearest(event):
+        ax = SVS["ax"]
+        if ax is None or event.inaxes is not ax or not SVS["peaks"]:
+            return None
+        x0, x1 = ax.get_xlim()
+        y0, y1 = ax.get_ylim()
+        best, bd = None, 1e9
+        for px, py, txt in SVS["peaks"]:
+            dx = (px - event.xdata) / (x1 - x0)
+            dy = (py - event.ydata) / (y1 - y0)
+            dd = (dx * dx * 25 + dy * dy) ** 0.5
+            if dd < bd:
+                best, bd = (px, py, txt), dd
+        return best if bd < 0.25 else None
+
+    def sv_hover(event):
+        ax = SVS["ax"]
+        if ax is None:
+            return
+        hit = _nearest(event)
+        if SVS["ann"] is not None:
+            SVS["ann"].remove()
+            SVS["ann"] = None
+        if hit:
+            right = event.x > SVS["fig"].bbox.width * 0.55
+            SVS["ann"] = ax.annotate(hit[2], (hit[0], hit[1]), xytext=(-12 if right else 12, 14),
+                                     textcoords="offset points", ha="right" if right else "left",
+                                     fontsize=8, bbox=dict(boxstyle="round", fc="#fffbe6", ec="0.5"),
+                                     arrowprops=dict(arrowstyle="-", color="0.5"))
+        SVS["canvas"].draw_idle()
+
+    def sv_click(event):
+        hit = _nearest(event)
+        if hit and event.button == 1 and SVS["canvas"].toolbar.mode == "":
+            SVS["pinned"].append(SVS["ax"].annotate(hit[2].split(": ", 1)[-1], (hit[0], hit[1]), xytext=(0, 18),
+                                                    textcoords="offset points", fontsize=7, ha="center",
+                                                    arrowprops=dict(arrowstyle="-", color="0.6")))
+            SVS["canvas"].draw_idle()
+        elif event.button == 3 and SVS["pinned"]:
+            SVS["pinned"].pop().remove()
+            SVS["canvas"].draw_idle()
+
+    def sv_export():
+        if not SVS["curves"]:
+            messagebox.showinfo(APP_NAME, "Draw a spectrum first.")
+            return
+        f = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")],
+                                         initialfile=f"spectrum_{SV['kind'].get()}.csv")
+        if not f:
+            return
+        import numpy as _np
+        ax = SVS["ax"]
+        lo, hi = sorted(ax.get_xlim())
+        with open(f, "w", newline="", encoding="utf-8") as fh:
+            w = csv.writer(fh)
+            w.writerow(["x"] + [lab for lab, _, _ in SVS["curves"]])
+            x0 = SVS["curves"][0][1]
+            xs = x0[(x0 >= lo) & (x0 <= hi)]
+            for k, xv in enumerate(xs):
+                w.writerow([f"{xv:.5f}"] + [f"{_np.interp(xv, x, y):.6g}" for _, x, y in SVS["curves"]])
+            w.writerow([])
+            w.writerow(["peak", "position", "height", "assignment"])
+            for px, py, txt in SVS["peaks"]:
+                w.writerow(["", f"{px:.4f}", f"{py:.4g}", txt])
+        status.configure(text=f"Spectrum written to {f} (the zoomed range).")
+
+    def sv_save():
+        if SVS["fig"] is None:
+            return
+        f = filedialog.asksaveasfilename(defaultextension=".png", initialfile=f"spectrum_{SV['kind'].get()}.png",
+                                         filetypes=[("PNG", "*.png"), ("SVG", "*.svg"), ("PDF", "*.pdf")])
+        if f:
+            SVS["fig"].savefig(f, dpi=300)
+            status.configure(text=f"Picture saved: {f}")
+
+    sv_list.bind("<<ListboxSelect>>", lambda _: sv_draw())
+    for k in ("exp", "stack", "sticks"):
+        SV[k].trace_add("write", lambda *_: sv_draw())
+    for k in ("mhz", "lw"):
+        SV[k].trace_add("write", lambda *_: root.after(400, sv_draw))
+    SV["lw"].set(LW_DEFAULT["1H"][0])
+    nb.bind("<<NotebookTabChanged>>", lambda _: nb.select() == str(t8) and not SVS["files"] and sv_scan(), add="+")
+
     # ============ bottom bar
     b_start = ttk.Button(bottom, text="▶  Start run", style="Big.TButton")
     b_start.pack(side="left")

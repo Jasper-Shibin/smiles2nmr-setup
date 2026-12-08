@@ -2314,7 +2314,43 @@ def report(cfg, m: Molecule, tms: dict) -> dict:
     except Exception as e:
         out["props"] = {}
         log(f"  (IR/Raman/UV/orbital results could not be written: {e})")
+    try:
+        write_spectra_json(cfg, m, delta, J, out, res)
+    except Exception as e:
+        log(f"  (spectra.json for the spectrum viewer could not be written: {e})")
     return out
+
+
+def write_spectra_json(cfg, m, delta, J, out, res: Path) -> None:
+    """Everything the window's spectrum viewer needs to re-simulate the spectra (results/spectra.json)."""
+    envs = h_environments(m, delta)
+    thr = cfg["couplings"]["min_report"]
+    H = []
+    for e in envs:
+        cpl = []
+        if J is not None:
+            for o in envs:
+                if o is e:
+                    continue
+                j = J[e["atoms"][0], o["atoms"][0]]
+                if not np.isnan(j) and abs(j) >= thr:
+                    cpl.append([round(float(j), 3), len(o["atoms"]), o["name"]])
+        H.append({"name": e["name"], "delta": round(e["delta"], 4), "n": len(e["atoms"]), "atoms": e["atoms"],
+                  "couplings": cpl})
+    other = {}
+    for el in sorted({s for s in m.syms if s != "H"}):
+        pts = [{"name": f"{el}{i}", "delta": round(float(delta[i]), 3), "atoms": [i]}
+               for i in range(len(m.syms)) if m.syms[i] == el and not np.isnan(delta[i])]
+        if pts:
+            other[el] = pts
+    exp = {}
+    for e in out.get("rows") or []:
+        exp.setdefault(e["nucleus"], []).append([e["exp"], e["label"]])
+    sticks = {k: [list(map(float, v)) for v in st] for k, st in ((out.get("props") or {}).get("sticks") or {}).items()}
+    data = {"name": m.name, "file_name": m.fname, "solvent": m.solvent, "level": m.level,
+            "mhz": float((cfg.get("spectra") or {}).get("mhz", 400.0)), "H": H, "nuclei": other, "exp": exp,
+            "sticks": sticks, "smiles": m.smiles}
+    (res / "spectra.json").write_text(json.dumps(data, indent=1))
 
 
 def write_combined(cfg, results: dict, mols: dict):
@@ -2707,6 +2743,7 @@ def properties_report(cfg, m) -> dict:
             st = [(f * p["ir_scale"], i) for f, i in st if f > 0]
             x, y = _ir_curve(st, p["ir_fwhm"])
             out["ir"] = (x, y)
+            out.setdefault("sticks", {})["ir"] = st
             with open(res / "ir.csv", "w", newline="") as fh:
                 wr = csv.writer(fh)
                 wr.writerow(["freq_cm-1 (scaled)", "intensity_km/mol (Boltzmann-weighted)"])
@@ -2721,6 +2758,7 @@ def properties_report(cfg, m) -> dict:
             st = [(f * p["ir_scale"], a) for f, a in st if f > 0]
             x, y = _ir_curve(st, p["ir_fwhm"], 0.0, 4000.0)
             out["raman"] = (x, y)
+            out.setdefault("sticks", {})["raman"] = st
             with open(res / "raman.csv", "w", newline="") as fh:
                 wr = csv.writer(fh)
                 wr.writerow(["shift_cm-1 (scaled)", "activity_A^4/amu (Boltzmann-weighted)"])
@@ -2734,6 +2772,7 @@ def properties_report(cfg, m) -> dict:
         ecd, _ = _weighted(rw, lambda r: parse_tddft(td(r), "ecd") if terminated_normally(td(r)) else None)
         rows = []
         if uv:
+            out.setdefault("sticks", {})["uv"] = uv
             x, y = uv_curve(uv, p["uv_sigma_ev"])
             out["uv"] = (x, y)
             plot_curves([(m.fname, x, y)], "wavelength (nm)", r"$\varepsilon$ (L mol$^{-1}$ cm$^{-1}$)",
@@ -2741,6 +2780,7 @@ def properties_report(cfg, m) -> dict:
                         f"({n} conformer(s))", xlim=(150, max(450, max(s[1] for s in uv) + 60)))
             rows += [("UV", f"{e:.3f}", f"{nm:.1f}", f"{v:.5f}") for e, nm, v in uv]
         if ecd:
+            out.setdefault("sticks", {})["ecd"] = ecd
             x, y = ecd_curve(ecd, p["uv_sigma_ev"])
             out["ecd"] = (x, y)
             plot_curves([(m.fname, x, y)], "wavelength (nm)", r"$\Delta\varepsilon$ (L mol$^{-1}$ cm$^{-1}$)",

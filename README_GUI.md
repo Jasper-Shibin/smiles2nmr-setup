@@ -80,6 +80,11 @@ xtb is free software under the LGPL-3.0. Its licence texts and the source link a
 - **Multiwfn.** Set Multiwfn.exe on tab 4; it is free from http://sobereva.com/multiwfn/ but cannot be bundled. Then on tab 6, *Orbitals in Multiwfn...* converts a `.gbw` with ORCA's orca_2mkl and opens it.
 - **Tab 7, 3D viewer.** Shows the conformer-search structures and the optimised conformers, with their relative energy and whether they were kept. Drag to rotate and use the mouse wheel to zoom. You can also switch the H atoms and the atom numbers on or off.
 - **Run queue (tab 4).** *Add current settings* saves the whole set-up as one entry. *Start queue* then runs the entries one after another. The queue is kept when you close the window.
+- **Tab 8, Spectra (interactive).** Pick one or more candidates and a spectrum: 1H, 13C, IR, Raman, UV-Vis or ECD.
+  - Zoom and pan with the toolbar. Point at a peak to see its atom, shift and multiplet; click to pin the label, and right-click to remove the last pinned label.
+  - Change the spectrometer frequency (MHz) and the line width, and the 1H multiplets are simulated again.
+  - Candidates can be stacked or overlaid, and the experimental lines from tab 3 are drawn too.
+  - *Export CSV* writes the zoomed range with the peak assignments. *Save picture* saves PNG, SVG or PDF at 300 dpi.
 - **PDF report** (tab 4): `report.pdf` in the working folder, with the settings, DP4, errors, every candidate's shift lists and all pictures.
 
 ## Benchmarking: several methods, basis sets and solvents at once
