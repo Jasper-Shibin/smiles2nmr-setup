@@ -52,6 +52,8 @@ WORKING_DIR = r"F:\ORCA\smiles2nmr_work"
 #   "parse"    - show what this script reads from one ORCA .out file (set PARSE_FILE). Do this once
 #                on a real NMR output and a real coupling output to check the parsers.
 #   "presets"  - list the level-of-theory presets
+#   "selftest" - setup test: runs ethyl acetate through every step with your ORCA at a fast level and prints
+#                PASS / FAIL for each step (WORKING_DIR\_setup_test\setup_test_report.txt). 20-40 minutes.
 ACTION = "run"
 PARSE_FILE = r""            # e.g. r"F:\ORCA\smiles2nmr_work\Isomer-A\4_NMR\c001\nmr.out"
 
@@ -223,6 +225,26 @@ EXCEL_EXPORT = True
 # model (13C: sigma 2.306 ppm, nu 11.38; 1H: sigma 0.185 ppm, nu 14.18). For DP4+ use dp4plus_input.csv with
 # the official DP4+ Excel sheet (its parameters depend on the level of theory).
 DP4 = {"C": (2.306, 11.38), "H": (0.185, 14.18)}
+
+# ---- Stage 3: more properties of the same conformers ---------------------------------------------
+# ir      IR spectrum from the Freq part of the optimisations: no extra ORCA jobs.
+# raman   Raman spectrum: one extra Freq job per kept conformer at the geometry level with the
+#         polarisability (%elprop Polar 1). ORCA 6.1 does this analytically; slower than the optimisation.
+# uv_ecd  UV-Vis and ECD by TD-DFT: one extra job per kept conformer at the level below (nroots states).
+#         ECD distinguishes enantiomers / diastereomers; it is zero for achiral molecules.
+# orbitals  HOMO/LUMO energies and gap, dipole moment, Mulliken and Loewdin charges, read from the NMR jobs
+#         (no extra jobs). With Multiwfn (free, http://sobereva.com/multiwfn/) the window can open orbitals.
+# All spectra are Boltzmann-weighted over the same conformers as the NMR shifts.
+PROPERTIES = {
+    "ir": True, "ir_scale": 1.0, "ir_fwhm": 20.0,          # scale factor for frequencies; line width cm-1
+    "raman": False,
+    "uv_ecd": False, "tddft_method": "CAM-B3LYP", "tddft_basis": "def2-TZVP", "nroots": 20,
+    "uv_sigma_ev": 0.25,                                     # Gaussian half-width (1/e) of UV/ECD bands, eV
+    "orbitals": True,
+}
+
+# One PDF with everything (WORKING_DIR\report.pdf): settings, tables, structures and all pictures.
+PDF_REPORT = True
 
 # =================================================================================================
 #  END OF USER SETTINGS - nothing below needs editing
@@ -478,6 +500,7 @@ def build_config() -> dict:
         "experimental": str(exp_csv) if exp_csv else None,
         "spectra": copy.deepcopy(globals().get("SPECTRA", {"enabled": False})),
         "levels": copy.deepcopy(globals().get("LEVELS", {"opt": [], "nmr": []})),
+        "properties": copy.deepcopy(globals().get("PROPERTIES", {})),
     }
     if PRESET:
         if PRESET not in PRESETS:
@@ -935,7 +958,7 @@ def _fraction(p) -> float:
     """0..1 for one molecule: finished stages count fully, the current one by jobs done."""
     if p["state"] == "finished":
         return 1.0
-    order = ["conf", "opt", "nmr"] + (["j"] if p["j"] else [])
+    order = ["conf", "opt", "nmr"] + (["j"] if p["j"] else []) + list(p.get("extra", []))
     weights = {k: _STAGE_WEIGHT[k] for k in order}
     tot = sum(weights.values())
     cur = "conf" if p["stage"] == "goat" else p["stage"]
@@ -2286,6 +2309,11 @@ def report(cfg, m: Molecule, tms: dict) -> dict:
                 log("  (no spectra pictures: pip install matplotlib)")
         except Exception as e:
             log(f"  (spectra could not be drawn: {e})")
+    try:
+        out["props"] = properties_report(cfg, m)
+    except Exception as e:
+        out["props"] = {}
+        log(f"  (IR/Raman/UV/orbital results could not be written: {e})")
     return out
 
 
@@ -2315,6 +2343,10 @@ def write_combined(cfg, results: dict, mols: dict):
                              (f", {lvl}" if lvl else ""))
             except Exception as e:
                 log(f"  (combined spectra could not be drawn: {e})")
+    try:
+        combined_properties(cfg, results, mols)
+    except Exception as e:
+        log(f"  (combined IR/UV/ECD pictures could not be drawn: {e})")
     try:
         _combined_tables(cfg, results, mols, tables)
     finally:
@@ -2415,6 +2447,656 @@ def _combined_tables(cfg, results: dict, mols: dict, tables: dict):
             hyb = hybrid_label(mols[names[0]].mol, e["atoms"][0])
             w.writerow([e["label"], e["nucleus"], hyb, e["exp"]] +
                        [f"{results[n]['rows'][k]['sigma']:.3f}" for n in names])
+
+
+# ================================================================================ stage 3: properties
+DIR_RAMAN, DIR_TD = "6_Raman", "7_UV_ECD"
+SHARED_DIRS.update({DIR_RAMAN, DIR_TD})
+JOB_LABEL.update({"raman": "Raman", "td": "UV-Vis/ECD"})
+_STAGE_WEIGHT.update({"raman": 0.15, "td": 0.10})
+_STAGE_LABEL.update({"raman": "Raman", "td": "UV-Vis/ECD"})
+EV_CM = 8065.544
+
+
+def props(cfg) -> dict:
+    p = {"ir": False, "raman": False, "uv_ecd": False, "orbitals": False, "ir_scale": 1.0, "ir_fwhm": 20.0,
+         "tddft_method": "CAM-B3LYP", "tddft_basis": "def2-TZVP", "nroots": 20, "uv_sigma_ev": 0.25}
+    p.update(cfg.get("properties") or {})
+    return p
+
+
+def raman_input(cfg, charge, mult, xyz_name, elements=()):
+    o = cfg["opt"]
+    sec = dict(o, keywords="Freq TightSCF",
+               extra=((o.get("extra") or "").strip() + "\n%elprop\n  Polar 1\nend").strip())
+    return _dft_input(dict(cfg, raman=sec), "raman", charge, mult, xyz_name, elements=elements)
+
+
+def td_input(cfg, charge, mult, xyz_name, elements=()):
+    p, n = props(cfg), cfg["nmr"]
+    sec = {"method": p["tddft_method"], "basis": p["tddft_basis"], "aux": level_aux(p["tddft_basis"]),
+           "keywords": "TightSCF", "extra": f"%tddft\n  NRoots {int(p['nroots'])}\nend",
+           "element_basis": n.get("element_basis", {}), "element_ecp": n.get("element_ecp", {})}
+    return _dft_input(dict(cfg, td=sec), "td", charge, mult, xyz_name, elements=elements)
+
+
+def _table_after(text: str, title: str, row_re):
+    """Rows (regex groups) of the LAST table whose title line contains `title`."""
+    k = text.rfind(title)
+    if k < 0:
+        return None
+    rows, started = [], False
+    for line in text[k:].splitlines()[1:]:
+        m = row_re.match(line)
+        if m:
+            rows.append(m.groups())
+            started = True
+        elif started and (not line.strip() or not line.strip().startswith(("-", "Mode", "cm"))):
+            break
+    return rows
+
+
+_IR_ROW = re.compile(r"^\s*(\d+):\s+(-?\d+\.\d+)\s+(\S+)\s+(\d+\.\d+)")
+_RAMAN_ROW = re.compile(r"^\s*(\d+):\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)")
+
+
+def parse_ir(out: Path):
+    """[(freq cm-1, intensity km/mol)] from the IR SPECTRUM table, or None."""
+    rows = _table_after(Path(out).read_text(errors="replace"), "IR SPECTRUM", _IR_ROW)
+    return None if rows is None else [(float(r[1]), float(r[3])) for r in rows]
+
+
+def parse_raman(out: Path):
+    """[(freq cm-1, activity A^4/amu)] from the RAMAN SPECTRUM table, or None."""
+    rows = _table_after(Path(out).read_text(errors="replace"), "RAMAN SPECTRUM", _RAMAN_ROW)
+    return None if rows is None else [(float(r[1]), float(r[2])) for r in rows]
+
+
+_NUM = re.compile(r"^-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?$")
+
+
+def _td_row(line: str):
+    """(energy eV, wavelength nm, value) from a TD-DFT spectrum row of ORCA 6 or ORCA 5, else None."""
+    if "->" in line:                                         # ORCA 6: "0-1A  ->  1-1A   eV  cm-1  nm  value ..."
+        toks = line.split("->", 1)[1].split()[1:]
+        nums = [float(t) for t in toks if _NUM.match(t)]
+        if len(nums) >= 4 and nums[2] > 0:
+            return nums[0], nums[2], nums[3]
+        return None
+    toks = line.split()                                      # ORCA 5: "state  cm-1  nm  value ..."
+    if len(toks) >= 4 and toks[0].isdigit() and all(_NUM.match(t) for t in toks[1:4]):
+        cm, nm, val = float(toks[1]), float(toks[2]), float(toks[3])
+        if nm > 0:
+            return cm / EV_CM, nm, val
+    return None
+
+
+def parse_tddft(out: Path, kind: str):
+    """kind 'uv' -> [(eV, nm, f)], 'ecd' -> [(eV, nm, R in 1e-40 cgs)], from the electric-dipole tables."""
+    text = Path(out).read_text(errors="replace")
+    titles = (["ABSORPTION SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS"] if kind == "uv" else
+              ["CD SPECTRUM VIA TRANSITION ELECTRIC DIPOLE MOMENTS", "CD SPECTRUM"])
+    for title in titles:
+        k = text.rfind(title)
+        if k < 0:
+            continue
+        rows, started = [], False
+        for line in text[k:].splitlines()[1:]:
+            r = _td_row(line)
+            if r:
+                rows.append(r)
+                started = True
+            elif started and not line.strip():
+                break
+            elif started and line.strip() and not line.strip().startswith("-"):
+                break
+        if rows:
+            return rows
+    return None
+
+
+_ORB_ROW = re.compile(r"^\s*(\d+)\s+(\d+\.\d+)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)")
+_DIPOLE = re.compile(r"Magnitude \(Debye\)\s*:\s*(-?\d+\.\d+)")
+_CHG_ROW = re.compile(r"^\s*(\d+)\s+([A-Z][a-z]?)\s*:\s*(-?\d+\.\d+)")
+
+
+def parse_orbitals(out: Path, n_atoms: int = None) -> dict:
+    """HOMO/LUMO (eV), gap, dipole (Debye), Mulliken and Loewdin charges. Missing items are None."""
+    text = Path(out).read_text(errors="replace")
+    res = {"homo": None, "lumo": None, "gap": None, "dipole": None, "levels": [], "mulliken": None,
+           "loewdin": None}
+    rows = _table_after(text, "ORBITAL ENERGIES", _ORB_ROW)
+    if rows:
+        orb = [(int(r[0]), float(r[1]), float(r[3])) for r in rows]
+        occ = [o for o in orb if o[1] > 0.5]
+        virt = [o for o in orb if o[1] < 0.5]
+        if occ and virt:
+            res.update(homo=occ[-1][2], lumo=virt[0][2], gap=virt[0][2] - occ[-1][2])
+            res["levels"] = [(o[2], o[1] > 0.5) for o in occ[-8:] + virt[:8]]
+    d = _DIPOLE.findall(text)
+    res["dipole"] = float(d[-1]) if d else None
+    for key, title in (("mulliken", "MULLIKEN ATOMIC CHARGES"), ("loewdin", "LOEWDIN ATOMIC CHARGES")):
+        r = _table_after(text, title, _CHG_ROW)
+        if r:
+            res[key] = [float(x[2]) for x in r][: n_atoms or None]
+    return res
+
+
+def _lor(x, centres, heights, fwhm):
+    hw = fwhm / 2.0
+    y = np.zeros_like(x)
+    for c, h in zip(centres, heights):
+        y += h * hw * hw / ((x - c) ** 2 + hw * hw)
+    return y
+
+
+def _ir_curve(sticks, fwhm, lo=400.0, hi=4000.0):
+    x = np.linspace(lo, hi, 3601)
+    return x, _lor(x, [s[0] for s in sticks], [s[1] for s in sticks], fwhm)
+
+
+def uv_curve(sticks, sigma_ev):
+    """Molar absorptivity (L mol-1 cm-1) vs wavelength from (eV, nm, f) sticks, Gaussian bands."""
+    nu = np.linspace(10000.0, 66000.0, 2801)                 # cm-1 (1000 .. 150 nm)
+    s = sigma_ev * EV_CM
+    eps = np.zeros_like(nu)
+    for ev, _, f in sticks:
+        eps += 1.3062974e8 * f / s * np.exp(-((nu - ev * EV_CM) / s) ** 2)
+    return 1e7 / nu, eps
+
+
+def ecd_curve(sticks, sigma_ev):
+    """Delta-epsilon (L mol-1 cm-1) vs wavelength from (eV, nm, R[1e-40 cgs]) sticks (Gaussian, in eV)."""
+    E = np.linspace(10000.0, 66000.0, 2801) / EV_CM
+    de = np.zeros_like(E)
+    for ev, _, R in sticks:
+        de += ev * R * 1e-40 / (2.296e-39 * np.sqrt(np.pi) * sigma_ev) * np.exp(-((E - ev) / sigma_ev) ** 2)
+    return 1e7 / (E * EV_CM), de
+
+
+def plot_curves(sets, xlabel, ylabel, path, title, xlim=None, invert=False, zero_line=False, sticks=None):
+    """sets: [(label, x, y)] drawn in one panel. Returns the path, or None without matplotlib."""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return None
+    fig, ax = plt.subplots(figsize=(9, 4.2), dpi=110)
+    for lab, x, y in sets:
+        ax.plot(x, y, lw=1.3, label=lab)
+    if sticks:
+        ax2 = ax.twinx()
+        ax2.vlines([s[0] for s in sticks], 0, [s[1] for s in sticks], color="0.6", lw=0.8)
+        ax2.set_yticks([])
+    if zero_line:
+        ax.axhline(0, color="0.4", lw=0.7)
+    if xlim:
+        ax.set_xlim(*xlim)
+    if invert:
+        ax.invert_xaxis()
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    ax.set_title(title, fontsize=10)
+    if len(sets) > 1:
+        ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+    return path
+
+
+def plot_levels(levels_by_name: dict, path: Path, title: str):
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+    except ImportError:
+        return None
+    names = list(levels_by_name)
+    fig, ax = plt.subplots(figsize=(max(4, 1.6 * len(names) + 2), 5), dpi=110)
+    for k, n in enumerate(names):
+        lv = levels_by_name[n]
+        for e, occ in lv:
+            ax.hlines(e, k - 0.3, k + 0.3, color="#1f4e9c" if occ else "#c0392b", lw=2)
+        occ = [e for e, o in lv if o]
+        vir = [e for e, o in lv if not o]
+        if occ and vir:
+            ax.annotate("", xy=(k, min(vir)), xytext=(k, max(occ)), arrowprops=dict(arrowstyle="<->", color="0.4"))
+            ax.text(k + 0.33, (min(vir) + max(occ)) / 2, f"{min(vir) - max(occ):.2f} eV", va="center", fontsize=8)
+    ax.set_xticks(range(len(names)))
+    ax.set_xticklabels(names, rotation=20, fontsize=8)
+    ax.set_xlim(-0.6, len(names) - 0.2)
+    ax.set_ylabel("orbital energy (eV); blue occupied, red empty")
+    ax.set_title(title, fontsize=9)
+    fig.tight_layout()
+    fig.savefig(path)
+    plt.close(fig)
+    return path
+
+
+def _weighted(rows_w, getter):
+    """Boltzmann-weighted sticks: [(x, y*w)] over conformers whose getter() is not None."""
+    got = [(w, getter(r)) for r, w in rows_w]
+    got = [(w, s) for w, s in got if s]
+    if not got:
+        return None, 0
+    tot = sum(w for w, _ in got)
+    out = []
+    for w, s in got:
+        out += [tuple(v[:-1]) + (v[-1] * w / tot,) for v in s]
+    return out, len(got)
+
+
+def properties_report(cfg, m) -> dict:
+    """IR / Raman / UV / ECD / orbitals for one molecule. Writes CSVs and PNGs into results."""
+    p = props(cfg)
+    if m.single or not any(p[k] for k in ("ir", "raman", "uv_ecd", "orbitals")):
+        return {}
+    res = m.d("results")
+    key = "G_Eh" if cfg["opt"]["energy"] == "gibbs" else "E_el_Eh"
+    kept = m._kept()
+    w = boltzmann_weights([float(r[key]) for r in kept], cfg["temperature"])
+    rw = list(zip(kept, w))
+    out = {}
+    sb = m.sroot
+    if p["ir"]:
+        st, n = _weighted(rw, lambda r: parse_ir(sb / DIR_OPT / r["conf"] / "opt.out")
+                          if (sb / DIR_OPT / r["conf"] / "opt.out").exists() else None)
+        if st:
+            st = [(f * p["ir_scale"], i) for f, i in st if f > 0]
+            x, y = _ir_curve(st, p["ir_fwhm"])
+            out["ir"] = (x, y)
+            with open(res / "ir.csv", "w", newline="") as fh:
+                wr = csv.writer(fh)
+                wr.writerow(["freq_cm-1 (scaled)", "intensity_km/mol (Boltzmann-weighted)"])
+                wr.writerows([(f"{f:.1f}", f"{i:.3f}") for f, i in sorted(st)])
+            plot_curves([(m.fname, x, y)], "wavenumber (cm$^{-1}$)", "IR intensity (km/mol, broadened)",
+                        res / f"{m.fname}_IR.png", f"{m.name}: IR ({n} conformer(s), scale {p['ir_scale']})",
+                        xlim=(400, 4000), invert=True, sticks=st)
+    if p["raman"]:
+        st, n = _weighted(rw, lambda r: parse_raman(sb / DIR_RAMAN / r["conf"] / "raman.out")
+                          if terminated_normally(sb / DIR_RAMAN / r["conf"] / "raman.out") else None)
+        if st:
+            st = [(f * p["ir_scale"], a) for f, a in st if f > 0]
+            x, y = _ir_curve(st, p["ir_fwhm"], 0.0, 4000.0)
+            out["raman"] = (x, y)
+            with open(res / "raman.csv", "w", newline="") as fh:
+                wr = csv.writer(fh)
+                wr.writerow(["shift_cm-1 (scaled)", "activity_A^4/amu (Boltzmann-weighted)"])
+                wr.writerows([(f"{f:.1f}", f"{a:.3f}") for f, a in sorted(st)])
+            plot_curves([(m.fname, x, y)], "Raman shift (cm$^{-1}$)", "Raman activity (broadened)",
+                        res / f"{m.fname}_Raman.png", f"{m.name}: Raman ({n} conformer(s))", xlim=(0, 4000),
+                        invert=True, sticks=st)
+    if p["uv_ecd"]:
+        td = lambda r: sb / DIR_TD / r["conf"] / "td.out"
+        uv, n = _weighted(rw, lambda r: parse_tddft(td(r), "uv") if terminated_normally(td(r)) else None)
+        ecd, _ = _weighted(rw, lambda r: parse_tddft(td(r), "ecd") if terminated_normally(td(r)) else None)
+        rows = []
+        if uv:
+            x, y = uv_curve(uv, p["uv_sigma_ev"])
+            out["uv"] = (x, y)
+            plot_curves([(m.fname, x, y)], "wavelength (nm)", r"$\varepsilon$ (L mol$^{-1}$ cm$^{-1}$)",
+                        res / f"{m.fname}_UV.png", f"{m.name}: UV-Vis, {p['tddft_method']}/{p['tddft_basis']} "
+                        f"({n} conformer(s))", xlim=(150, max(450, max(s[1] for s in uv) + 60)))
+            rows += [("UV", f"{e:.3f}", f"{nm:.1f}", f"{v:.5f}") for e, nm, v in uv]
+        if ecd:
+            x, y = ecd_curve(ecd, p["uv_sigma_ev"])
+            out["ecd"] = (x, y)
+            plot_curves([(m.fname, x, y)], "wavelength (nm)", r"$\Delta\varepsilon$ (L mol$^{-1}$ cm$^{-1}$)",
+                        res / f"{m.fname}_ECD.png", f"{m.name}: ECD, {p['tddft_method']}/{p['tddft_basis']}",
+                        xlim=(150, max(450, max(s[1] for s in ecd) + 60)), zero_line=True)
+            rows += [("ECD", f"{e:.3f}", f"{nm:.1f}", f"{v:.4f}") for e, nm, v in ecd]
+        if rows:
+            with open(res / "uv_ecd.csv", "w", newline="") as fh:
+                wr = csv.writer(fh)
+                wr.writerow(["kind", "energy_eV", "wavelength_nm", "f (UV) or R 1e-40 cgs (ECD), Boltzmann-weighted"])
+                wr.writerows(rows)
+    if p["orbitals"]:
+        recs = []
+        for r, wi in rw:
+            f = m.root / DIR_NMR / r["conf"] / "nmr.out"
+            if terminated_normally(f):
+                recs.append((r["conf"], wi, parse_orbitals(f, len(m.syms))))
+        if recs:
+            with open(res / "orbitals.csv", "w", newline="") as fh:
+                wr = csv.writer(fh)
+                wr.writerow(["conf", "weight", "HOMO_eV", "LUMO_eV", "gap_eV", "dipole_Debye"])
+                for c, wi, o in recs:
+                    wr.writerow([c, f"{wi:.4f}", _f(o["homo"] if o["homo"] is not None else np.nan),
+                                 _f(o["lumo"] if o["lumo"] is not None else np.nan),
+                                 _f(o["gap"] if o["gap"] is not None else np.nan),
+                                 _f(o["dipole"] if o["dipole"] is not None else np.nan)])
+            best = max(recs, key=lambda t: t[1])
+            o = best[2]
+            if o["mulliken"] or o["loewdin"]:
+                with open(res / "charges.csv", "w", newline="") as fh:
+                    wr = csv.writer(fh)
+                    wr.writerow(["index", "element", "Mulliken", "Loewdin", f"(conformer {best[0]})"])
+                    for i, s in enumerate(m.syms):
+                        wr.writerow([i, s, _f(o["mulliken"][i]) if o["mulliken"] and i < len(o["mulliken"]) else "",
+                                     _f(o["loewdin"][i]) if o["loewdin"] and i < len(o["loewdin"]) else ""])
+            if o["levels"]:
+                plot_levels({m.fname: o["levels"]}, res / f"{m.fname}_orbitals.png",
+                            f"frontier orbitals\n{m.name} ({best[0]}, NMR level)")
+            out["orbitals"] = {"conf": best[0], **{k: o[k] for k in ("homo", "lumo", "gap", "dipole")},
+                               "levels": o["levels"]}
+    return out
+
+
+def combined_properties(cfg, results: dict, mols: dict) -> None:
+    """IR / UV / ECD of all candidates in one picture per solvent (and level)."""
+    wd = Path(cfg["workdir"])
+    groups = {}
+    for n, r in results.items():
+        groups.setdefault(mols[n].group, []).append(n)
+    for (solv, lvl), names in groups.items():
+        if len(names) < 2:
+            continue
+        tag = f"{solv or 'gas'}" + (f"_{lvl.replace(' // ', '__')}" if lvl else "")
+        for key, xl, yl, lim, inv in (("ir", "wavenumber (cm$^{-1}$)", "IR intensity", (400, 4000), True),
+                                      ("uv", "wavelength (nm)", r"$\varepsilon$", (150, 500), False),
+                                      ("ecd", "wavelength (nm)", r"$\Delta\varepsilon$", (150, 500), False)):
+            sets = [(n.split("/")[0],) + results[n]["props"][key] for n in names
+                    if key in (results[n].get("props") or {})]
+            if len(sets) >= 2:
+                plot_curves(sets, xl, yl, wd / f"{key.upper()}_{tag}.png", f"{key.upper()}: candidates in "
+                            f"{solv or 'gas phase'}" + (f", {lvl}" if lvl else ""), xlim=lim, invert=inv,
+                            zero_line=(key == "ecd"))
+        lv = {n.split("/")[0]: results[n]["props"]["orbitals"]["levels"] for n in names
+              if (results[n].get("props") or {}).get("orbitals", {}).get("levels")}
+        if len(lv) >= 2:
+            plot_levels(lv, wd / f"ORBITALS_{tag}.png", f"frontier orbitals in {solv or 'gas phase'}")
+
+
+# ================================================================================ PDF report
+def _pdf_text_pages(pdf, plt, title, lines, per_page=62):
+    for k in range(0, max(1, len(lines)), per_page):
+        fig = plt.figure(figsize=(8.27, 11.69))
+        fig.text(0.06, 0.965, title + ("" if k == 0 else "  (continued)"), fontsize=12, weight="bold", va="top")
+        fig.text(0.06, 0.94, "\n".join(l[:118] for l in lines[k:k + per_page]), family="monospace", fontsize=7,
+                 va="top")
+        pdf.savefig(fig)
+        plt.close(fig)
+
+
+def _pdf_image_page(pdf, plt, path: Path, caption: str):
+    img = plt.imread(str(path))
+    fig = plt.figure(figsize=(8.27, 11.69))
+    fig.text(0.06, 0.965, caption, fontsize=10, weight="bold", va="top")
+    ax = fig.add_axes([0.05, 0.05, 0.9, 0.88])
+    ax.imshow(img)
+    ax.axis("off")
+    pdf.savefig(fig)
+    plt.close(fig)
+
+
+def write_pdf_report(cfg, results: dict, mols: dict) -> Path:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+    wd = Path(cfg["workdir"])
+    path = wd / "report.pdf"
+    p = props(cfg)
+    with PdfPages(path) as pdf:
+        head = [f"Date            : {datetime.datetime.now():%Y-%m-%d %H:%M}",
+                f"Working folder  : {wd}",
+                f"Geometry level  : {cfg['opt']['method']} {cfg['opt']['basis']}".rstrip(),
+                f"NMR level       : {cfg['nmr']['method']} {cfg['nmr']['basis']}",
+                f"J couplings     : " + (f"{cfg['couplings']['method']} {cfg['couplings']['basis']}"
+                                         if cfg["couplings"]["enabled"] else "off"),
+                f"Solvent model   : {cfg.get('solvation', 'cpcm').upper()}",
+                f"Conformers      : {cfg['conformers']['method']}, up to {cfg['conformers']['max_conformers']}",
+                f"Properties      : " + ", ".join(k for k in ("ir", "raman", "uv_ecd", "orbitals") if p[k]),
+                f"Temperature     : {cfg['temperature']} K", ""]
+        if benchmark_mode(cfg):
+            head.insert(4, f"Benchmark       : opt {cfg['levels']['opt']}  nmr {cfg['levels']['nmr']}")
+        head += ["Candidates", "----------"]
+        for n, spec in cfg["base_molecules"].items():
+            s = {"smiles": spec} if isinstance(spec, str) else spec
+            head.append(f"  {n:<22s} {s['smiles']}   solvent {s.get('solvent', cfg['solvent'])}")
+        for fname, label in (("dp4.csv", "DP4 (%)"), ("summary.csv", "Errors vs experiment (ppm)"),
+                             ("benchmark.csv", "Benchmark")):
+            f = wd / fname
+            if f.is_file():
+                rows = list(csv.reader(open(f, newline="")))
+                wid = [max(len(r[c]) if c < len(r) else 0 for r in rows) for c in range(len(rows[0]))]
+                head += ["", label, "-" * len(label)] + ["  ".join(v.ljust(wid[c]) for c, v in enumerate(r))
+                                                          for r in rows]
+        _pdf_text_pages(pdf, plt, "smiles2nmr report", head)
+        for img in sorted(wd.glob("candidates_*.png")) + sorted(wd.glob("spectra_*.png")) + \
+                sorted(wd.glob("IR_*.png")) + sorted(wd.glob("UV_*.png")) + sorted(wd.glob("ECD_*.png")) + \
+                sorted(wd.glob("ORBITALS_*.png")):
+            _pdf_image_page(pdf, plt, img, img.stem.replace("_", " "))
+        for n, r in results.items():
+            m = mols[n]
+            lines = list(r.get("summary_lines") or []) + [""] + list(r.get("lines") or [])
+            o = (r.get("props") or {}).get("orbitals")
+            if o and o.get("gap") is not None:
+                lines += ["", f"Frontier orbitals ({o['conf']}): HOMO {o['homo']:.2f} eV, LUMO {o['lumo']:.2f} eV, "
+                              f"gap {o['gap']:.2f} eV" + (f"; dipole {o['dipole']:.2f} D" if o["dipole"] is not None else "")]
+            _pdf_text_pages(pdf, plt, n, lines)
+            for img in sorted((m.root / "results").glob("*.png")):
+                _pdf_image_page(pdf, plt, img, f"{n}: {img.name}")
+        info = pdf.infodict()
+        info["Title"] = "smiles2nmr report"
+    return path
+
+
+# ================================================================================ setup test
+SELFTEST_MOL = {"name": "Test-ethyl-acetate", "smiles": "CCOC(C)=O", "solvent": "chloroform"}
+# Ethyl acetate in CDCl3: Fulmer et al., Organometallics 2010, 29, 2176 (NMR shifts of trace impurities).
+# Atoms of CCOC(C)=O: 0 CH3 (ethyl), 1 OCH2, 2 O, 3 C=O, 4 CH3 (acetyl), 5 O.
+SELFTEST_EXP = [("C", "3", 171.36, "C=O"), ("C", "1", 60.49, "OCH2"), ("C", "4", 21.04, "CH3CO"),
+                ("C", "0", 14.19, "CH3"), ("H", "H@1", 4.12, "OCH2"), ("H", "H@4", 2.05, "CH3CO"),
+                ("H", "H@0", 1.26, "CH3")]
+SELFTEST_J = 7.1       # Hz, 3J(OCH2-CH3)
+
+
+def _check(results, name, ok, detail):
+    state = "PASS" if ok is True else "FAIL" if ok is False else str(ok)
+    results.append((name, state, detail))
+    log(f"  [{state:4s}] {name}: {detail}")
+
+
+def _set_slots(n: int) -> None:
+    global _ORCA_SLOTS
+    _ORCA_SLOTS = threading.BoundedSemaphore(n)
+
+
+def _mol_raman(self):
+    if self.single or not props(self.cfg)["raman"]:
+        return
+    jobs = []
+    for r in self._kept():
+        j = self.d(DIR_RAMAN, r["conf"])
+        new = raman_input(self.cfg, self.charge, self.mult, "geom.xyz", self.syms)
+        self._reuse_check(j, "raman", new)
+        if not terminated_normally(j / "raman.out"):
+            (j / "geom.xyz").write_text((self.sroot / DIR_OPT / r["conf"] / "opt.xyz").read_text())
+            (j / "raman.inp").write_text(new)
+        jobs.append(j)
+    self._execute(jobs, "raman")
+
+
+def _mol_tddft(self):
+    if self.single or not props(self.cfg)["uv_ecd"]:
+        return
+    jobs = []
+    for r in self._kept():
+        j = self.d(DIR_TD, r["conf"])
+        new = td_input(self.cfg, self.charge, self.mult, "geom.xyz", self.syms)
+        self._reuse_check(j, "td", new)
+        if not terminated_normally(j / "td.out"):
+            (j / "geom.xyz").write_text((self.sroot / DIR_OPT / r["conf"] / "opt.xyz").read_text())
+            (j / "td.inp").write_text(new)
+        jobs.append(j)
+    self._execute(jobs, "td")
+
+
+Molecule.raman = _mol_raman
+Molecule.tddft = _mol_tddft
+STAGES = STAGES + ("raman", "tddft")
+
+
+def action_selftest() -> int:
+    """Runs ethyl acetate through every stage on this computer and checks each ORCA output is understood."""
+    g = globals()
+    base_wd = Path(WORKING_DIR).expanduser() if str(WORKING_DIR).strip() else Path(__file__).resolve().parent / "smiles2nmr_work"
+    wd = base_wd / "_setup_test"
+    wd.mkdir(parents=True, exist_ok=True)
+    exp = wd / "experimental.csv"
+    with open(exp, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["nucleus", "atoms", "shift", "label"])
+        w.writerows([(n, a, s, l) for n, a, s, l in SELFTEST_EXP])
+    g.update(WORKING_DIR=str(wd), PRESET=None, LEVELS={"opt": [], "nmr": []}, EXPERIMENTAL_CSV=str(exp),
+             MOLECULES={SELFTEST_MOL["name"]: {"smiles": SELFTEST_MOL["smiles"], "solvent": SELFTEST_MOL["solvent"]}},
+             SOLVATION="cpcm", PDF_REPORT=True, EXCEL_EXPORT=True, WRITE_STEP_REPORT=True)
+    CONFORMERS.update(method="rdkit", max_conformers=3)
+    OPT.update(method="r2SCAN-3c", basis="", aux="", keywords="Opt Freq TightSCF", extra="", energy="gibbs",
+               element_basis={}, element_ecp={})
+    NMR.update(method="PBE0", basis="pcSseg-1", aux="AutoAux RIJCOSX", nuclei=["H", "C"], extra="",
+               element_basis={}, element_ecp={})
+    COUPLINGS.update(enabled=True, method="PBE0", basis="pcJ-1", aux="AutoAux RIJCOSX", nuclei=["H"])
+    PROPERTIES.update(ir=True, raman=True, uv_ecd=True, orbitals=True, tddft_method="PBE0",
+                      tddft_basis="def2-SVP", nroots=6)
+    checks = []
+    t0 = time.time()
+    log("=" * 70)
+    log("SETUP TEST: ethyl acetate in CDCl3 through every step, at a fast level")
+    log(f"Folder: {wd}")
+    log("=" * 70)
+    orca = Path(ORCA_PATH)
+    _check(checks, "ORCA program", orca.is_file(), str(orca) + ("" if orca.is_file() else " not found"))
+    if not orca.is_file():
+        return _selftest_end(wd, checks, t0)
+    xtb = [p for p in (orca.parent / "otool_xtb.exe", orca.parent / "otool_xtb") if p.is_file()]
+    cfg = build_config()
+    if xtb:
+        gd = wd / "GOAT_check"
+        gd.mkdir(exist_ok=True)
+        m = mol_from_smiles(SELFTEST_MOL["smiles"])
+        write_xyz(gd / "input.xyz", symbols(m), embed(m, 42).GetConformer().GetPositions(), "setup test")
+        (gd / "goat.inp").write_text(goat_input(cfg, 0, 1, "input.xyz"))
+        _set_slots(1)
+        if not terminated_normally(gd / "goat.out"):
+            _run_one(cfg, gd, "goat")
+        ens = gd / "goat.finalensemble.xyz"
+        n = len(read_multixyz(ens)) if ens.exists() else 0
+        _check(checks, "GOAT conformer search with xtb", n > 0,
+               f"{n} conformer(s) in goat.finalensemble.xyz" if n else f"no ensemble; see {gd / 'goat.out'}")
+    else:
+        _check(checks, "GOAT conformer search with xtb", "SKIP",
+               "otool_xtb.exe is not in the ORCA folder (button 'Set up xtb for GOAT'); this test uses RDKit")
+    try:
+        rc = action_run(cfg)
+    except Exception as e:
+        rc = 1
+        log(f"!! run stopped: {e}")
+    _check(checks, "whole run finished", rc == 0, "all ORCA jobs ended normally" if rc == 0 else
+           "some jobs failed; see the checks below and the log")
+    root = wd / SELFTEST_MOL["name"]
+    tms = wd / tms_name(SELFTEST_MOL["solvent"])
+    opts = sorted((root / DIR_OPT).glob("c*/opt.out"))
+    good = [o for o in opts if terminated_normally(o)]
+    _check(checks, "geometry optimisations (r2SCAN-3c Opt Freq)", bool(good) and len(good) == len(opts),
+           f"{len(good)}/{len(opts)} ended normally")
+    if good:
+        en = parse_energies(good[0])
+        _check(checks, "energies read (FINAL SINGLE POINT ENERGY, Gibbs)",
+               en["electronic"] is not None and en["gibbs"] is not None,
+               f"E = {en['electronic']}, G = {en['gibbs']}, imaginary: {en['imaginary'] or 'none'}")
+        _check(checks, "optimised geometry file (opt.xyz)", (good[0].parent / "opt.xyz").exists(),
+               str(good[0].parent / "opt.xyz"))
+        ir = parse_ir(good[0])
+        nat = len(symbols(mol_from_smiles(SELFTEST_MOL["smiles"])))
+        if ir:
+            top = max(ir, key=lambda t: t[1])
+            _check(checks, "IR table read", len(ir) == 3 * nat - 6 and 1650 < top[0] < 1900,
+                   f"{len(ir)} modes (expected {3 * nat - 6}); strongest {top[0]:.0f} cm-1 "
+                   f"(C=O stretch, exp. ~1740)")
+        else:
+            _check(checks, "IR table read", False, "no IR SPECTRUM table found in opt.out")
+    nmrs = sorted((root / DIR_NMR).glob("c*/nmr.out"))
+    if nmrs and terminated_normally(nmrs[0]):
+        try:
+            sig = parse_shieldings(nmrs[0], 14)
+            n_ok = int(np.sum(~np.isnan(sig)))
+            _check(checks, "NMR shielding table read", n_ok == 12, f"{n_ok} of 12 H/C shieldings")
+        except Exception as e:
+            _check(checks, "NMR shielding table read", False, str(e))
+        o = parse_orbitals(nmrs[0], 14)
+        _check(checks, "orbital energies read", o["gap"] is not None and 4 < o["gap"] < 12,
+               f"HOMO {o['homo']} eV, LUMO {o['lumo']} eV, gap {o['gap']}")
+        _check(checks, "dipole and charges read", o["dipole"] is not None and bool(o["mulliken"]),
+               f"dipole {o['dipole']} D (exp. 1.78 D gas), Mulliken {'yes' if o['mulliken'] else 'no'}, "
+               f"Loewdin {'yes' if o['loewdin'] else 'no'}")
+    else:
+        _check(checks, "NMR shielding table read", False, "no finished nmr.out")
+    tn = sorted((tms / DIR_NMR).glob("c*/nmr.out"))
+    _check(checks, "TMS reference", bool(tn) and terminated_normally(tn[0]),
+           str(tn[0]) if tn else f"no TMS NMR job in {tms}")
+    js = sorted((root / DIR_J).glob("c*/j.out"))
+    if js and terminated_normally(js[0]):
+        try:
+            J = parse_couplings(js[0], 14)
+            mol = Chem.AddHs(Chem.MolFromSmiles(SELFTEST_MOL["smiles"]))
+            h0 = [a.GetIdx() for a in mol.GetAtomWithIdx(0).GetNeighbors() if a.GetSymbol() == "H"]
+            h1 = [a.GetIdx() for a in mol.GetAtomWithIdx(1).GetNeighbors() if a.GetSymbol() == "H"]
+            vals = [J[a, b] for a in h0 for b in h1 if not np.isnan(J[a, b])]
+            mj = float(np.mean(vals)) if vals else float("nan")
+            _check(checks, "J coupling table read (pcJ-1)", bool(vals) and 4 < mj < 10,
+                   f"3J(OCH2-CH3) = {mj:.2f} Hz averaged over {len(vals)} pairs (exp. {SELFTEST_J} Hz)")
+        except Exception as e:
+            _check(checks, "J coupling table read (pcJ-1)", False, str(e))
+    else:
+        _check(checks, "J coupling table read (pcJ-1)", False,
+               "no finished j.out (is pcJ-1 in your ORCA basis library? see the j.out file)")
+    comp = root / "results" / "comparison.csv"
+    if comp.exists():
+        rows = list(csv.DictReader(open(comp, newline="")))
+        for nuc, lim in (("C", 6.0), ("H", 0.35)):
+            errs = [abs(float(r["err_TMS"])) for r in rows if r["nucleus"] == nuc and r["err_TMS"] not in ("", "nan")]
+            mae = float(np.mean(errs)) if errs else float("nan")
+            _check(checks, f"{'13C' if nuc == 'C' else '1H'} shifts vs literature (CDCl3)",
+                   True if mae < lim else "WARN",
+                   f"MAE {mae:.2f} ppm over {len(errs)} signals (expected below {lim} at this fast level)")
+    else:
+        _check(checks, "shifts vs literature", False, "no results/comparison.csv")
+    rm = sorted((root / DIR_RAMAN).glob("c*/raman.out"))
+    rr = parse_raman(rm[0]) if rm and terminated_normally(rm[0]) else None
+    _check(checks, "Raman table read", bool(rr) and any(a > 0 for _, a in rr),
+           f"{len(rr)} modes with activities" if rr else "no finished raman.out with a RAMAN SPECTRUM table")
+    tdo = sorted((root / DIR_TD).glob("c*/td.out"))
+    if tdo and terminated_normally(tdo[0]):
+        uv, ecd = parse_tddft(tdo[0], "uv"), parse_tddft(tdo[0], "ecd")
+        _check(checks, "TD-DFT UV-Vis table read", bool(uv),
+               f"{len(uv)} states, first {uv[0][1]:.0f} nm f={uv[0][2]:.4f}" if uv else "no absorption table")
+        _check(checks, "TD-DFT ECD table read", bool(ecd),
+               f"{len(ecd)} states (ethyl acetate is achiral, so R is ~0)" if ecd else "no CD SPECTRUM table")
+    else:
+        _check(checks, "TD-DFT UV-Vis table read", False, "no finished td.out")
+    res = root / "results"
+    for f, what in ((res / "shifts.csv", "shift table"), (res / "Test-ethyl-acetate_IR.png", "IR picture"),
+                    (res / "Test-ethyl-acetate_UV.png", "UV picture"), (wd / "results_all.xlsx", "Excel workbook"),
+                    (wd / "report.pdf", "PDF report")):
+        _check(checks, what, f.exists(), str(f))
+    return _selftest_end(wd, checks, t0)
+
+
+def _selftest_end(wd: Path, checks, t0) -> int:
+    fails = [c for c in checks if c[1] == "FAIL"]
+    lines = [f"smiles2nmr setup test, {datetime.datetime.now():%Y-%m-%d %H:%M}, took {_hms(time.time() - t0)}",
+             f"ORCA: {ORCA_PATH}", ""] + [f"[{s:4s}] {n}: {d}" for n, s, d in checks] + \
+            ["", "RESULT: " + ("ALL CHECKS PASSED" if not fails else f"{len(fails)} CHECK(S) FAILED")]
+    (wd / "setup_test_report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (wd / "setup_test_report.json").write_text(json.dumps(
+        {"checks": [{"name": n, "state": s, "detail": d} for n, s, d in checks]}, indent=1), encoding="utf-8")
+    log("\n" + "\n".join(lines))
+    log(f"Report: {wd / 'setup_test_report.txt'}")
+    return 1 if fails else 0
 
 
 # ================================================================================ step reports
@@ -2846,7 +3528,7 @@ def _run_stages(m: Molecule):
     try:
         progress_state(m.name, "running")
         for stage in STAGES:
-            if m.sroot != m.root and stage in ("conformers", "opt", "couplings"):
+            if m.sroot != m.root and stage in ("conformers", "opt", "couplings", "raman", "tddft"):
                 with _shared_lock(m.sroot):      # one molecule at a time; the others then re-use its jobs
                     getattr(m, stage)()
             else:
@@ -2944,6 +3626,10 @@ def action_run(cfg) -> int:
     _RUN_START[0] = started
     progress_init([m.name for m in everything],
                   {m.name: bool(m.cfg["couplings"]["enabled"] and not m.single) for m in everything})
+    for m in everything:
+        pp = props(m.cfg)
+        _PROGRESS[m.name]["extra"] = [] if m.single else \
+            [k for k, on in (("raman", pp["raman"]), ("td", pp["uv_ecd"])) if on]
     threading.Thread(target=_monitor, daemon=True).start()
     ex = ThreadPoolExecutor(max_workers=max(1, len(everything)))
     futs = [ex.submit(_run_stages, m) for m in everything]
@@ -2988,6 +3674,13 @@ def action_run(cfg) -> int:
         results[n]["level"] = m.level
     write_combined(cfg, results, mols)
     _step_reports(cfg, all_mols, refs, errors, results, tms_used, started)
+    if globals().get("PDF_REPORT", False):
+        try:
+            log(f"PDF report: {write_pdf_report(cfg, results, mols)}")
+        except ImportError:
+            log("  (no PDF report: pip install matplotlib)")
+        except Exception as e:
+            log(f"  (PDF report could not be written: {e})")
     log(f"\nDone. Results in {Path(cfg['workdir']) / '<name>' / 'results'}  and  candidates_*.png in "
         f"{cfg['workdir']}")
     return 1 if errors else 0
@@ -3049,12 +3742,14 @@ def main() -> int:
     if act == "parse":
         return action_parse(PARSE_FILE)
     try:
+        if act == "selftest":
+            return action_selftest()
         cfg = build_config()
         if act == "status":
             return action_status(cfg)
         if act == "run":
             return action_run(cfg)
-        log(f"Unknown ACTION {ACTION!r}: use run, status, parse or presets")
+        log(f"Unknown ACTION {ACTION!r}: use run, status, parse, presets or selftest")
         return 1
     except (ValueError, FileNotFoundError, RuntimeError) as e:
         log(f"\nERROR: {e}")

@@ -21,7 +21,7 @@ jobs:
         run: >
           pyinstaller --noconfirm --windowed --name smiles2nmr_setup
           --collect-all rdkit --collect-submodules PIL --hidden-import numpy
-          --hidden-import matplotlib.pyplot --hidden-import matplotlib.backends.backend_agg
+          --hidden-import matplotlib.pyplot --hidden-import matplotlib.backends.backend_agg --hidden-import matplotlib.backends.backend_pdf
           --collect-submodules openpyxl --icon assets\logo.ico --add-data "assets;assets" --add-data "smiles2nmr_vscode.py;." smiles2nmr_gui.py
       - name: Copy pipeline, xtb and licences into the program folder
         shell: pwsh
@@ -35,6 +35,19 @@ jobs:
         run: |
           python -c "import importlib.util as u;s=u.spec_from_file_location('p','smiles2nmr_vscode.py');m=u.module_from_spec(s);s.loader.exec_module(m);print('pipeline imports OK')"
           if (!(Test-Path dist\smiles2nmr_setup\smiles2nmr_setup.exe)) { exit 1 }
+      - name: Setup test of the built program with a stand-in ORCA (checks the frozen worker end to end)
+        shell: pwsh
+        run: |
+          $wd = Join-Path $env:RUNNER_TEMP "st"
+          $exe = Resolve-Path dist\smiles2nmr_setup\smiles2nmr_setup.exe
+          $pipe = Resolve-Path dist\smiles2nmr_setup\smiles2nmr_vscode.py
+          $orca = Resolve-Path tests\fake_orca.bat
+          python tests\ci_selftest_settings.py "$env:RUNNER_TEMP\st.json" "$wd" "$orca" "$pipe"
+          $p = Start-Process -FilePath $exe -ArgumentList @("--worker", "$env:RUNNER_TEMP\st.json", "$env:RUNNER_TEMP\st.log", "$env:RUNNER_TEMP\st.stop") -PassThru
+          if (!$p.WaitForExit(1200000)) { $p.Kill(); Write-Host "timed out" }
+          Get-Content "$env:RUNNER_TEMP\st.log" -Tail 40
+          if (!(Select-String -Path "$env:RUNNER_TEMP\st.log" -Pattern "ALL CHECKS PASSED" -Quiet)) { exit 1 }
+          if (!(Test-Path "$wd\_setup_test\report.pdf")) { exit 1 }
       - name: Inno Setup
         shell: pwsh
         run: |

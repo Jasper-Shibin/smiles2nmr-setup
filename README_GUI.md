@@ -67,6 +67,21 @@ xtb is free software under the LGPL-3.0. Its licence texts and the source link a
 
 6. **Results**: shows the DP4 table, the errors and every candidate's shift and coupling lists, plus a viewer for all the pictures: labelled structures, simulated spectra and the candidate comparison. It opens by itself after a run. It can also load the results of a run started from VS Code.
 
+## New: more properties, 3D viewer, run queue, PDF report and a setup test
+
+- **Test setup** (bottom bar). Runs ethyl acetate in CDCl3 through every step with your ORCA at a fast level and shows PASS / FAIL for each step: ORCA, xtb/GOAT, optimisation and energies, IR, NMR shieldings, TMS, J couplings (pcJ-1), Raman, TD-DFT UV and ECD, orbitals and charges, Excel and PDF. The 13C/1H shifts are compared with the published values (Fulmer et al., Organometallics 2010). It takes about 20 to 40 minutes and works in `<working folder>\_setup_test`, so your own candidates are not touched. **Run it once before your first real run.** From VS Code: `ACTION = "selftest"`.
+- **Tab 2, Step 6: more properties of the same conformers.** Each is Boltzmann-weighted like the shifts:
+  - IR: free, read from the frequency part of the optimisations.
+  - Raman: one extra Freq job per conformer, in `6_Raman`.
+  - UV-Vis and ECD by TD-DFT: one extra job per conformer, in `7_UV_ECD`. You choose the functional, basis set and number of states.
+  - Orbitals and charges: free, from the NMR jobs. They give HOMO/LUMO energies and the gap, the dipole moment, and Mulliken and Loewdin charges.
+  
+  Results are `ir.csv`, `raman.csv`, `uv_ecd.csv`, `orbitals.csv` and `charges.csv`, with pictures, in each `results` folder. `IR_`, `UV_`, `ECD_` and `ORBITALS_<solvent>.png` compare the candidates.
+- **Multiwfn.** Set Multiwfn.exe on tab 4; it is free from http://sobereva.com/multiwfn/ but cannot be bundled. Then on tab 6, *Orbitals in Multiwfn...* converts a `.gbw` with ORCA's orca_2mkl and opens it.
+- **Tab 7, 3D viewer.** Shows the conformer-search structures and the optimised conformers, with their relative energy and whether they were kept. Drag to rotate and use the mouse wheel to zoom. You can also switch the H atoms and the atom numbers on or off.
+- **Run queue (tab 4).** *Add current settings* saves the whole set-up as one entry. *Start queue* then runs the entries one after another. The queue is kept when you close the window.
+- **PDF report** (tab 4): `report.pdf` in the working folder, with the settings, DP4, errors, every candidate's shift lists and all pictures.
+
 ## Benchmarking: several methods, basis sets and solvents at once
 
 On tab 2 the geometry method and the NMR level are tick boxes. On tab 1, "More solvents..." ticks several solvents. Every combination runs, and the box "What will run" shows how many ORCA jobs that makes before you start.
