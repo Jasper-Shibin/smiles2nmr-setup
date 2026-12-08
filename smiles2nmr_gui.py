@@ -50,6 +50,14 @@ FROZEN = getattr(sys, "frozen", False)
 HERE = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 SETTINGS_DIR = Path(os.environ.get("APPDATA") or Path.home() / ".config") / "smiles2nmr_gui"
 LAST_SETTINGS = SETTINGS_DIR / "last_settings.json"
+QUEUE_FILE = SETTINGS_DIR / "run_queue.json"
+MULTIWFN_URL = "http://sobereva.com/multiwfn/"
+TDDFT_METHODS = ["CAM-B3LYP", "wB97X-D3", "PBE0", "B3LYP", "M06-2X"]
+TDDFT_BASES = ["def2-SVP", "def2-TZVP", "ma-def2-TZVP", "def2-TZVPD"]
+ELEMENT_COLOUR = {"H": "#e8e8e8", "C": "#555555", "N": "#3050f8", "O": "#ff2010", "F": "#70d050", "Si": "#f0c8a0",
+                  "P": "#ff8000", "S": "#e0c020", "Cl": "#1ff01f", "Br": "#a62929", "I": "#940094"}
+COVALENT_R = {"H": 0.31, "C": 0.76, "N": 0.71, "O": 0.66, "F": 0.57, "Si": 1.11, "P": 1.07, "S": 1.05, "Cl": 1.02,
+              "Br": 1.20, "I": 1.39}
 NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 PROGRESS_TAG = "@@PROGRESS "
 END_TAG = "@@END "
@@ -361,6 +369,15 @@ def overrides(s: dict) -> list:
         ("COUPLINGS", {"enabled": bool(s["couplings"]), "method": s["j_method"], "basis": s["j_basis"],
                        "aux": aux_for(s["j_basis"])}, "update"),
     ]
+    pr = s.get("props") or {}
+    if pr:
+        out.append(("PROPERTIES", {"ir": bool(pr.get("ir", True)), "raman": bool(pr.get("raman", False)),
+                                   "uv_ecd": bool(pr.get("uv_ecd", False)), "orbitals": bool(pr.get("orbitals", True)),
+                                   "tddft_method": pr.get("tddft_method", "CAM-B3LYP"),
+                                   "tddft_basis": pr.get("tddft_basis", "def2-TZVP"),
+                                   "nroots": int(pr.get("nroots", 20) or 20)}, "update"))
+    if "pdf" in s:
+        out.append(("PDF_REPORT", bool(s["pdf"]), "set"))
     return out
 
 
@@ -432,6 +449,10 @@ def default_settings(mod) -> dict:
         "mhz": getattr(mod, "SPECTRA", {}).get("mhz", 400.0), "excel": bool(getattr(mod, "EXCEL_EXPORT", True)),
         "experimental_text": "",
         "experimental_csv": mod.EXPERIMENTAL_CSV or "",
+        "props": {k: v for k, v in getattr(mod, "PROPERTIES", {}).items()
+                  if k in ("ir", "raman", "uv_ecd", "orbitals", "tddft_method", "tddft_basis", "nroots")},
+        "pdf": bool(getattr(mod, "PDF_REPORT", True)),
+        "multiwfn": "",
     }
 
 
@@ -757,7 +778,21 @@ def run_gui() -> None:
     V["conformer_method"] = tk.StringVar(value=CONF_LABEL.get(settings["conformer_method"], CONFORMER_METHODS[0][1]))
     B = {"couplings": tk.BooleanVar(value=settings["couplings"]),
          "step_report": tk.BooleanVar(value=settings["step_report"]),
-         "numbers": tk.BooleanVar(value=True), "excel": tk.BooleanVar(value=settings.get("excel", True))}
+         "numbers": tk.BooleanVar(value=True), "excel": tk.BooleanVar(value=settings.get("excel", True)),
+         "pdf": tk.BooleanVar(value=settings.get("pdf", True))}
+    PR0 = dict({"ir": True, "raman": False, "uv_ecd": False, "orbitals": True, "tddft_method": "CAM-B3LYP",
+                "tddft_basis": "def2-TZVP", "nroots": 20}, **(settings.get("props") or {}))
+    PB = {k: tk.BooleanVar(value=bool(PR0[k])) for k in ("ir", "raman", "uv_ecd", "orbitals")}
+    V["tddft_method"] = tk.StringVar(value=PR0["tddft_method"])
+    V["tddft_basis"] = tk.StringVar(value=PR0["tddft_basis"])
+    V["nroots"] = tk.StringVar(value=str(PR0["nroots"]))
+    V["multiwfn"] = tk.StringVar(value=settings.get("multiwfn", ""))
+    queue = []
+    try:
+        queue.extend(json.loads(QUEUE_FILE.read_text(encoding="utf-8")) if QUEUE_FILE.is_file() else [])
+    except Exception:
+        pass
+    queue_on = [False]
     run = {"proc": None, "log": None, "pos": 0, "buf": "", "stop": None, "ended": True, "workdir": None}
     images = {}
     filling = [False]
@@ -787,7 +822,10 @@ def run_gui() -> None:
             "parallel_jobs": V["parallel_jobs"].get(), "maxcore": V["maxcore"].get(),
             "temperature": V["temperature"].get(), "step_report": B["step_report"].get(),
             "experimental_csv": V["experimental_csv"].get().strip(),
-            "mhz": V["mhz"].get(), "excel": B["excel"].get(),
+            "mhz": V["mhz"].get(), "excel": B["excel"].get(), "pdf": B["pdf"].get(),
+            "props": {**{k: PB[k].get() for k in PB}, "tddft_method": V["tddft_method"].get().strip(),
+                      "tddft_basis": V["tddft_basis"].get().strip(), "nroots": V["nroots"].get().strip() or "20"},
+            "multiwfn": V["multiwfn"].get().strip(),
             "experimental_text": exp_box.get("1.0", "end").rstrip() if exp_box is not None else
             settings.get("experimental_text", ""),
         }
@@ -1247,6 +1285,33 @@ def run_gui() -> None:
     cb_jm = labelled_combo(f, 1, "Functional", V["j_method"], [x[0] for x in NMR_FUNCTIONALS])
     cb_jb = labelled_combo(f, 2, "Basis set", V["j_basis"], [x[0] for x in J_BASES])
 
+    f = ttk.LabelFrame(t2, text=" Step 6 - More properties of the same conformers (optional) ")
+    f.pack(fill="x", padx=8, pady=4)
+    ttk.Checkbutton(f, text="IR spectrum (free: read from the frequency part of the optimisations)",
+                    variable=PB["ir"]).grid(row=0, column=0, columnspan=4, sticky="w", padx=8, pady=2)
+    ttk.Checkbutton(f, text="Raman spectrum (one extra Freq job per conformer at the geometry level; slower than "
+                            "the optimisation)", variable=PB["raman"]).grid(row=1, column=0, columnspan=4,
+                                                                           sticky="w", padx=8, pady=2)
+    ttk.Checkbutton(f, text="UV-Vis and ECD by TD-DFT (one extra job per conformer)", variable=PB["uv_ecd"]).grid(
+        row=2, column=0, columnspan=4, sticky="w", padx=8, pady=2)
+    tf = ttk.Frame(f)
+    tf.grid(row=3, column=0, columnspan=4, sticky="w", padx=32, pady=(0, 2))
+    ttk.Label(tf, text="Functional").pack(side="left")
+    ttk.Combobox(tf, textvariable=V["tddft_method"], values=TDDFT_METHODS, width=12).pack(side="left", padx=4)
+    ttk.Label(tf, text="Basis set").pack(side="left", padx=(8, 0))
+    ttk.Combobox(tf, textvariable=V["tddft_basis"], values=TDDFT_BASES, width=13).pack(side="left", padx=4)
+    ttk.Label(tf, text="Excited states").pack(side="left", padx=(8, 0))
+    ttk.Spinbox(tf, textvariable=V["nroots"], from_=3, to=100, width=5).pack(side="left", padx=4)
+    ttk.Label(tf, text="CAM-B3LYP/def2-TZVP is a common choice; ECD tells enantiomers and diastereomers apart.",
+              style="Hint.TLabel").pack(side="left", padx=8)
+    ttk.Checkbutton(f, text="Orbitals and charges (free: HOMO/LUMO energies and gap, dipole moment, Mulliken and "
+                            "Loewdin charges from the NMR jobs; open the orbitals in Multiwfn from tab 6)",
+                    variable=PB["orbitals"]).grid(row=4, column=0, columnspan=4, sticky="w", padx=8, pady=2)
+    ttk.Label(f, text="All spectra are Boltzmann-weighted over the same conformers as the NMR shifts, and drawn for "
+                      "each candidate and side by side for candidates in the same solvent.",
+              style="Hint.TLabel", wraplength=1050, justify="left").grid(row=5, column=0, columnspan=4, sticky="w",
+                                                                         padx=8, pady=(0, 4))
+
     f = ttk.LabelFrame(t2, text=" Solvent model (all DFT steps) ")
     f.pack(fill="x", padx=8, pady=4)
     ttk.Radiobutton(f, text="CPCM", value="cpcm", variable=V["solvation"]).grid(row=0, column=0, sticky="w", padx=8)
@@ -1313,10 +1378,13 @@ def run_gui() -> None:
         nmr = ncs * G * L * nconf
         j = ncs * G * nconf if B["couplings"].get() else 0
         refs = len(solvs) * G * (1 + L)
+        ram = ncs * G * nconf if PB["raman"].get() else 0
+        td = ncs * G * nconf if PB["uv_ecd"].get() else 0
         txt = (f"{len(g)} geometry level(s) x {len(nm)} functional(s) x {len(nb_)} basis set(s) = {G * L} "
                f"level combination(s), for {len(cands)} candidate(s) in {ncs} candidate-solvent pair(s).\n"
-               f"Up to {opt + nmr + j + refs} ORCA jobs: {opt} optimisations (the slowest kind; shared by all NMR "
-               f"levels), {nmr} NMR, {j} J-coupling" + (f", {refs} for the reference compounds" if refs else "") +
+               f"Up to {opt + nmr + j + refs + ram + td} ORCA jobs: {opt} optimisations (the slowest kind; shared by all NMR "
+               f"levels), {nmr} NMR, {j} J-coupling" + (f", {refs} for the reference compounds" if refs else "")
+               + (f", {ram} Raman" if ram else "") + (f", {td} TD-DFT (UV-Vis/ECD)" if td else "") +
                ". 'Up to' because conformers above the energy window are dropped.")
         if G * L > 1:
             txt += ("\nBenchmark folders: <working folder>\\<candidate>\\<solvent>\\<geometry level>\\NMR_<functional>_<basis>"
@@ -1343,6 +1411,8 @@ def run_gui() -> None:
     for k in ("max_conformers",):
         V[k].trace_add("write", update_plan)
     B["couplings"].trace_add("write", update_plan)
+    PB["raman"].trace_add("write", update_plan)
+    PB["uv_ecd"].trace_add("write", update_plan)
 
     # ============ tab 3: experimental data
     t_exp = ttk.Frame(nb)
@@ -1439,6 +1509,8 @@ def run_gui() -> None:
                 p = filedialog.askdirectory(initialdir=var.get() or None)
             elif kind == "exe":
                 p = filedialog.askopenfilename(filetypes=[("ORCA", "orca.exe orca"), ("All files", "*")])
+            elif kind == "multiwfn":
+                p = filedialog.askopenfilename(filetypes=[("Multiwfn", "Multiwfn.exe Multiwfn*"), ("All files", "*")])
             else:
                 p = filedialog.askopenfilename(filetypes=[("CSV", "*.csv"), ("All files", "*")])
             if p:
@@ -1463,6 +1535,10 @@ def run_gui() -> None:
                        "All job folders, outputs, pictures and reports go here (one sub-folder per candidate).")
     exp_note = path_row(5, "Experimental shifts (optional)", V["experimental_csv"], "csv",
                         "CSV with header nucleus,atoms,shift[,label]. Leave empty to skip the comparison.")
+    mw_note = path_row(7, "Multiwfn (optional)", V["multiwfn"], "multiwfn",
+                       "Multiwfn.exe, for looking at orbitals (tab 6). Free from " + MULTIWFN_URL)
+    mw_note.configure(text="Free program for orbitals and densities: download from " + MULTIWFN_URL +
+                           " (it cannot be included here; its author distributes it).")
     f.columnconfigure(1, weight=1)
 
     def check_paths(*_):
@@ -1609,6 +1685,8 @@ def run_gui() -> None:
                             "run_report.md for the run)", variable=B["step_report"]).pack(anchor="w", padx=8, pady=4)
     ttk.Checkbutton(f, text="Write all tables into one Excel workbook (results_all.xlsx in the working folder)",
                     variable=B["excel"]).pack(anchor="w", padx=8, pady=2)
+    ttk.Checkbutton(f, text="Write one PDF report with every table and picture (report.pdf in the working folder)",
+                    variable=B["pdf"]).pack(anchor="w", padx=8, pady=2)
     of = ttk.Frame(f)
     of.pack(anchor="w", padx=8, pady=(2, 6))
     ttk.Label(of, text="Simulated spectra for a").pack(side="left")
@@ -1628,6 +1706,93 @@ def run_gui() -> None:
     ttk.Button(f, text="Save settings...", command=lambda: save_as()).pack(side="left")
     ttk.Button(f, text="Load settings...", command=lambda: load_from()).pack(side="left", padx=8)
     ttk.Label(t3, text=f"Pipeline used: {pipeline_path}", style="Hint.TLabel").pack(anchor="w", padx=12)
+
+    f = ttk.LabelFrame(t3, text=" Run queue: runs one after another, each with the settings it was added with ")
+    f.pack(fill="both", expand=True, padx=8, pady=6)
+    qb = ttk.Frame(f)
+    qb.pack(side="top", fill="x", padx=8, pady=(6, 2))
+    qlist = tk.Listbox(f, height=4, exportselection=False)
+    qlist.pack(side="top", fill="both", expand=True, padx=8, pady=(0, 6))
+    queue_note = ttk.Label(t3, style="Hint.TLabel")
+    queue_note.pack(anchor="w", padx=12)
+
+    def queue_label(q):
+        s_ = q["settings"]
+        g_, nm_, nb2 = (s_.get("geometries") or [s_.get("geometry")]), (s_.get("nmr_methods") or [s_.get("nmr_method")]), \
+            (s_.get("nmr_bases") or [s_.get("nmr_basis")])
+        mols_ = ", ".join(m["name"] for m in s_["molecules"])
+        return (f"{q['added']}   {mols_}   |   {', '.join(g_)} // {', '.join(nm_)} / {', '.join(nb2)}   |   "
+                f"{s_['working_dir']}")
+
+    def queue_save():
+        try:
+            SETTINGS_DIR.mkdir(parents=True, exist_ok=True)
+            QUEUE_FILE.write_text(json.dumps(queue, indent=1), encoding="utf-8")
+        except Exception:
+            pass
+        qlist.delete(0, "end")
+        for q in queue:
+            qlist.insert("end", queue_label(q))
+        queue_note.configure(text=(f"{len(queue)} run(s) waiting." if queue else "The queue is empty.") +
+                             (" The queue is running." if queue_on[0] else ""))
+
+    def queue_add():
+        probs = validate(for_run=True)
+        errs = [m for l, m in probs if l == "err"]
+        if errs:
+            messagebox.showerror(APP_NAME, "Please fix these first:\n\n• " + "\n• ".join(errs))
+            return
+        queue.append({"added": datetime.datetime.now().strftime("%m-%d %H:%M"), "settings": current_settings()})
+        queue_save()
+
+    def queue_move(d):
+        sel = qlist.curselection()
+        if not sel:
+            return
+        i = sel[0]
+        j = i + d
+        if 0 <= j < len(queue):
+            queue[i], queue[j] = queue[j], queue[i]
+            queue_save()
+            qlist.selection_set(j)
+
+    def queue_remove():
+        sel = qlist.curselection()
+        if sel:
+            queue.pop(sel[0])
+            queue_save()
+
+    def queue_load():
+        sel = qlist.curselection()
+        if sel:
+            apply_to_window(queue[sel[0]]["settings"])
+
+    def queue_next():
+        if not queue:
+            queue_on[0] = False
+            queue_save()
+            status.configure(text="Queue finished.")
+            return
+        q = queue.pop(0)
+        queue_save()
+        launch("run", q["settings"], confirm=False)
+
+    def queue_start():
+        if not queue:
+            messagebox.showinfo(APP_NAME, "The queue is empty. Set up a run, then press 'Add current settings'.")
+            return
+        if run["proc"] and run["proc"].poll() is None:
+            messagebox.showinfo(APP_NAME, "A run is going; the queue starts when you press this after it ends.")
+            return
+        if not messagebox.askokcancel(APP_NAME, f"Run the {len(queue)} queued run(s) one after another?\n\n"
+                                                f"Stop ends the current run and pauses the queue."):
+            return
+        queue_on[0] = True
+        queue_next()
+
+    for txt, cmd in (("Add current settings", queue_add), ("Start queue", queue_start), ("Up", lambda: queue_move(-1)),
+                     ("Down", lambda: queue_move(1)), ("Show in window", queue_load), ("Remove", queue_remove)):
+        ttk.Button(qb, text=txt, command=cmd).pack(side="left", padx=(0, 6))
 
     # ============ tab 4: progress
     t4 = ttk.Frame(nb)
@@ -1698,6 +1863,12 @@ def run_gui() -> None:
     ttk.Button(rf, text="Open Excel workbook",
                command=lambda: open_path(Path(V["working_dir"].get()) / "results_all.xlsx")).pack(side="left", padx=6)
     ttk.Button(rf, text="Open working folder", command=lambda: open_path(V["working_dir"].get())).pack(side="left")
+    ttk.Button(rf, text="Open PDF report",
+               command=lambda: open_path(Path(V["working_dir"].get()) / "report.pdf")).pack(side="left", padx=6)
+    b_mw = ttk.Button(rf, text="Orbitals in Multiwfn...", command=lambda: open_multiwfn())
+    b_mw.pack(side="left")
+    Tip(b_mw, "Pick an ORCA .gbw file (e.g. <candidate>\\4_NMR\\c001\\nmr.gbw). It is converted with ORCA's "
+              "orca_2mkl to a Molden file and opened in Multiwfn (set its path on tab 4).")
     res_note = ttk.Label(rf, style="Hint.TLabel")
     res_note.pack(side="left", padx=10)
     rpw = ttk.PanedWindow(t6, orient="horizontal")
@@ -1778,6 +1949,10 @@ def run_gui() -> None:
         for d in folders:
             out += [f"==== {d.relative_to(wd).as_posix()}",
                     (d / "results" / "nmr_report.txt").read_text(encoding="utf-8", errors="replace"), ""]
+            for fn, title in (("orbitals.csv", "Frontier orbitals and dipole per conformer (NMR level)"),
+                              ("charges.csv", "Atomic charges (most populated conformer)")):
+                if (d / "results" / fn).is_file():
+                    out += [title, "-" * len(title), table_text(read_csv_rows(d / "results" / fn)), ""]
         res_text.insert("1.0", "\n".join(out) if out else "No results in this working folder yet.")
         for p in sorted(wd.glob("*.png")):
             pic_paths.append(p)
@@ -1791,6 +1966,210 @@ def run_gui() -> None:
             pics.selection_set(0)
             root.after(100, show_pic)
 
+
+    # ---------------------------------------------------------------- Multiwfn
+    def open_multiwfn():
+        exe = Path(V["multiwfn"].get().strip() or "-")
+        if not exe.is_file():
+            if messagebox.askyesno(APP_NAME, "Multiwfn is not set up. It is free, but its author distributes it "
+                                             "himself, so it cannot come with this program.\n\nOpen the Multiwfn "
+                                             "download page? After unzipping it, set Multiwfn.exe on tab 4."):
+                import webbrowser
+                webbrowser.open(MULTIWFN_URL)
+            return
+        f = filedialog.askopenfilename(initialdir=V["working_dir"].get() or None,
+                                       title="ORCA wavefunction, e.g. <candidate>\\4_NMR\\c001\\nmr.gbw",
+                                       filetypes=[("ORCA wavefunction", "*.gbw"), ("Molden", "*.molden"),
+                                                  ("All files", "*")])
+        if not f:
+            return
+        f = Path(f)
+        molden = f
+        if f.suffix.lower() == ".gbw":
+            tool = Path(V["orca_path"].get().strip()).parent / ("orca_2mkl.exe" if os.name == "nt" else "orca_2mkl")
+            if not tool.is_file():
+                messagebox.showerror(APP_NAME, f"orca_2mkl was not found next to ORCA:\n{tool}")
+                return
+            kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
+            try:
+                subprocess.run([str(tool), f.stem, "-molden"], cwd=str(f.parent), timeout=600,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+            except Exception as e:
+                messagebox.showerror(APP_NAME, f"orca_2mkl failed: {e}")
+                return
+            made = f.parent / (f.stem + ".molden.input")
+            if not made.is_file():
+                messagebox.showerror(APP_NAME, f"orca_2mkl did not write {made.name}.")
+                return
+            molden = f.parent / (f.stem + ".molden")
+            shutil.copyfile(made, molden)
+        kw = {"creationflags": 0x00000010} if os.name == "nt" else {}      # its own console window
+        try:
+            subprocess.Popen([str(exe), str(molden)], cwd=str(exe.parent), **kw)
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Multiwfn could not be started: {e}")
+            return
+        messagebox.showinfo(APP_NAME, f"Multiwfn opened {molden.name}.\n\nIn its window: type 0 and press Enter "
+                                      "for the 3D view, then pick 'Orbital info.' or type the orbital number "
+                                      "(the HOMO/LUMO numbers are in the results, orbitals.csv). For pictures: "
+                                      "main menu 200 > 3 or 5 > 4 (grid data of an orbital).")
+
+    # ============ tab 7: 3D viewer
+    t7 = ttk.Frame(nb)
+    nb.add(t7, text="  7  3D viewer  ")
+    vf = ttk.Frame(t7)
+    vf.pack(fill="x", padx=8, pady=6)
+    V3 = {"file": tk.StringVar(), "conf": tk.StringVar(value="1"), "h": tk.BooleanVar(value=True),
+          "num": tk.BooleanVar(value=False)}
+    ttk.Label(vf, text="Structure").pack(side="left")
+    cb3 = ttk.Combobox(vf, textvariable=V3["file"], width=70, state="readonly")
+    cb3.pack(side="left", padx=4)
+    ttk.Button(vf, text="Refresh list", command=lambda: scan3d()).pack(side="left")
+    ttk.Button(vf, text="Open .xyz...", command=lambda: open3d()).pack(side="left", padx=4)
+    ttk.Label(vf, text="Conformer").pack(side="left", padx=(10, 2))
+    sp3 = ttk.Spinbox(vf, textvariable=V3["conf"], from_=1, to=1, width=5, command=lambda: draw3d(reset=False))
+    sp3.pack(side="left")
+    ttk.Checkbutton(vf, text="H atoms", variable=V3["h"], command=lambda: draw3d(reset=False)).pack(side="left", padx=6)
+    ttk.Checkbutton(vf, text="Atom numbers", variable=V3["num"], command=lambda: draw3d(reset=False)).pack(side="left")
+    info3 = ttk.Label(t7, style="Hint.TLabel", text="Drag to rotate, mouse wheel to zoom. Atom numbers are the "
+                                                    "0-based numbers used in all tables.")
+    info3.pack(anchor="w", padx=12)
+    cv = tk.Canvas(t7, background="white", highlightthickness=0)
+    cv.pack(fill="both", expand=True, padx=8, pady=8)
+    S3 = {"files": {}, "structs": [], "rot": None, "zoom": 1.0, "last": None, "notes": {}}
+
+    def scan3d():
+        wd = Path(V["working_dir"].get().strip() or ".")
+        files = {}
+        if wd.is_dir():
+            for pat in ("**/2_Conformer_search/ensemble.xyz", "**/2_Conformer_search/goat/goat.finalensemble.xyz",
+                        "**/3_Optimization"):
+                for f in sorted(wd.glob(pat)):
+                    files[f.relative_to(wd).as_posix() + ("  (optimised conformers)" if f.is_dir() else "")] = f
+        S3["files"] = files
+        cb3["values"] = list(files)
+        if files and V3["file"].get() not in files:
+            V3["file"].set(next(iter(files)))
+            load3d()
+
+    def open3d():
+        f = filedialog.askopenfilename(filetypes=[("xyz", "*.xyz"), ("All files", "*")])
+        if f:
+            S3["files"][f] = Path(f)
+            cb3["values"] = list(S3["files"])
+            V3["file"].set(f)
+            load3d()
+
+    def load3d(_=None):
+        p_ = S3["files"].get(V3["file"].get())
+        S3["structs"], S3["notes"] = [], {}
+        if p_ is None:
+            return
+        try:
+            if p_.is_dir():                       # 3_Optimization: one opt.xyz per conformer + selected.csv
+                sel = {}
+                if (p_ / "selected.csv").is_file():
+                    sel = {r["conf"]: r for r in csv.DictReader(open(p_ / "selected.csv", newline=""))}
+                for d in sorted(p_.glob("c*/")):
+                    x = d / "opt.xyz"
+                    if x.is_file():
+                        _, sy, xyz = mod.read_multixyz(x)[0]
+                        r = sel.get(d.name, {})
+                        S3["structs"].append((sy, xyz, f"{d.name}: " + (f"{float(r['rel_kcal']):.2f} kcal/mol, "
+                                                                        f"{r['status']}" if r else "not finished")))
+            else:
+                for k, (e, sy, xyz) in enumerate(mod.read_multixyz(p_)):
+                    S3["structs"].append((sy, xyz, f"structure {k + 1}" + (f", energy {e}" if e is not None else "")))
+        except Exception as e:
+            info3.configure(text=f"Cannot read {p_}: {e}")
+            return
+        sp3.configure(to=max(1, len(S3["structs"])))
+        V3["conf"].set("1")
+        draw3d(reset=True)
+
+    cb3.bind("<<ComboboxSelected>>", load3d)
+
+    def _rot(ax, ay):
+        import numpy as _np
+        cx, sx, cy, sy_ = _np.cos(ax), _np.sin(ax), _np.cos(ay), _np.sin(ay)
+        rx = _np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
+        ry = _np.array([[cy, 0, sy_], [0, 1, 0], [-sy_, 0, cy]])
+        return ry @ rx
+
+    def draw3d(reset=False):
+        import numpy as _np
+        cv.delete("all")
+        if not S3["structs"]:
+            cv.create_text(20, 20, anchor="nw", text="No structure yet. Structures appear here once the conformer "
+                                                     "search or the optimisations have run.", fill="#555")
+            return
+        try:
+            k = min(max(1, int(V3["conf"].get())), len(S3["structs"])) - 1
+        except ValueError:
+            k = 0
+        sy, xyz, note = S3["structs"][k]
+        xyz = _np.asarray(xyz, float)
+        if reset or S3["rot"] is None:
+            S3["rot"] = _np.eye(3)
+            S3["zoom"] = 1.0
+        c = xyz - xyz.mean(axis=0)
+        P = c @ S3["rot"].T
+        w, h = max(cv.winfo_width(), 200), max(cv.winfo_height(), 200)
+        span = max(1e-6, _np.abs(c).max())
+        sc = 0.42 * min(w, h) / span * S3["zoom"]
+        show = [i for i, a in enumerate(sy) if V3["h"].get() or a != "H"]
+        bonds = []
+        for ii, i in enumerate(show):
+            for j in show[ii + 1:]:
+                lim = 1.25 * (COVALENT_R.get(sy[i], 0.8) + COVALENT_R.get(sy[j], 0.8))
+                if _np.linalg.norm(xyz[i] - xyz[j]) < lim:
+                    bonds.append((i, j))
+        X = lambda i: (w / 2 + P[i, 0] * sc, h / 2 - P[i, 1] * sc)
+        items = [(P[i, 2], "a", i) for i in show] + [((P[i, 2] + P[j, 2]) / 2 - 0.01, "b", (i, j)) for i, j in bonds]
+        for _, kind, v in sorted(items, key=lambda t: t[0]):
+            if kind == "b":
+                i, j = v
+                (x1, y1), (x2, y2) = X(i), X(j)
+                xm, ym = (x1 + x2) / 2, (y1 + y2) / 2
+                for (xa, ya, xb, yb, el) in ((x1, y1, xm, ym, sy[i]), (xm, ym, x2, y2, sy[j])):
+                    cv.create_line(xa, ya, xb, yb, width=max(2, sc * 0.12), fill=ELEMENT_COLOUR.get(el, "#c080ff"),
+                                   capstyle="round")
+            else:
+                i = v
+                x, y = X(i)
+                r = sc * (0.18 if sy[i] == "H" else 0.28) * (1 + 0.08 * P[i, 2] / span)
+                cv.create_oval(x - r, y - r, x + r, y + r, fill=ELEMENT_COLOUR.get(sy[i], "#c080ff"),
+                               outline="#333333")
+                if V3["num"].get():
+                    cv.create_text(x, y, text=str(i), fill="black" if sy[i] in ("H", "F", "Cl", "S", "Si") else "white",
+                                   font=("Segoe UI", 8, "bold"))
+        cv.create_text(10, 10, anchor="nw", text=f"{V3['file'].get()}   |   {note}   ({k + 1} of {len(S3['structs'])})",
+                       fill="#333")
+
+    def drag_start(e):
+        S3["last"] = (e.x, e.y)
+
+    def drag(e):
+        if S3["last"] is None or S3["rot"] is None:
+            return
+        dx, dy = e.x - S3["last"][0], e.y - S3["last"][1]
+        S3["last"] = (e.x, e.y)
+        S3["rot"] = _rot(dy * 0.01, dx * 0.01) @ S3["rot"]
+        draw3d()
+
+    def wheel(e):
+        d = 1 if (getattr(e, "delta", 0) > 0 or getattr(e, "num", 0) == 4) else -1
+        S3["zoom"] = min(8.0, max(0.2, S3["zoom"] * (1.12 if d > 0 else 1 / 1.12)))
+        draw3d()
+
+    cv.bind("<Button-1>", drag_start)
+    cv.bind("<B1-Motion>", drag)
+    cv.bind("<MouseWheel>", wheel)
+    cv.bind("<Button-4>", wheel)
+    cv.bind("<Button-5>", wheel)
+    cv.bind("<Configure>", lambda _: draw3d())
+    nb.bind("<<NotebookTabChanged>>", lambda _: nb.select() == str(t7) and not S3["files"] and scan3d(), add="+")
+
     # ============ bottom bar
     b_start = ttk.Button(bottom, text="▶  Start run", style="Big.TButton")
     b_start.pack(side="left")
@@ -1801,6 +2180,11 @@ def run_gui() -> None:
     b_status.pack(side="left")
     Tip(b_status, "Counts finished and unfinished ORCA jobs in the working folder for these candidates. "
                   "Changes nothing.")
+    b_test = ttk.Button(bottom, text="Test setup")
+    b_test.pack(side="left", padx=6)
+    Tip(b_test, "Runs ethyl acetate (published CDCl3 shifts) through every step with your ORCA at a fast level, "
+                "then shows PASS / FAIL for each step: ORCA, xtb/GOAT, optimisation, IR, NMR, TMS, J couplings, "
+                "Raman, TD-DFT, orbitals, Excel and PDF. About 20 to 40 minutes.")
     status = ttk.Label(bottom, text="", style="Hint.TLabel")
     status.pack(side="left", padx=12)
 
@@ -2047,6 +2431,13 @@ def run_gui() -> None:
             B["excel"].set(bool(s["excel"]))
         if "solvation" in s:
             V["solvation"].set(s["solvation"])
+        if "pdf" in s:
+            B["pdf"].set(bool(s["pdf"]))
+        for k, v in (s.get("props") or {}).items():
+            if k in PB:
+                PB[k].set(bool(v))
+            elif k in ("tddft_method", "tddft_basis", "nroots"):
+                V[k].set(str(v))
         refresh_tree(select=0)
         load_editor()
 
@@ -2064,19 +2455,35 @@ def run_gui() -> None:
                         pass
         return time.time() - newest if newest else float("inf")
 
-    def launch(action: str):
+    def launch(action: str, s=None, confirm=True):
         if run["proc"] and run["proc"].poll() is None:
             messagebox.showinfo(APP_NAME, "A run is already going from this window.")
             return
-        probs = validate(for_run=(action == "run"))
-        errs = [m for l, m in probs if l == "err"]
-        if errs:
-            messagebox.showerror(APP_NAME, "Please fix these first:\n\n• " + "\n• ".join(errs))
-            return
-        s = current_settings()
+        if action == "selftest":
+            if not Path(V["orca_path"].get().strip() or "-").is_file():
+                messagebox.showerror(APP_NAME, "Set the ORCA program on tab 4 first.")
+                return
+        elif s is None:
+            probs = validate(for_run=(action == "run"))
+            errs = [m for l, m in probs if l == "err"]
+            if errs:
+                messagebox.showerror(APP_NAME, "Please fix these first:\n\n• " + "\n• ".join(errs))
+                return
+        else:
+            probs = []
+        s = dict(s) if s is not None else current_settings()
         mod_cfg_wd = s["working_dir"] or str(pipeline_path.parent / "smiles2nmr_work")
         wd = Path(mod_cfg_wd)
-        if action == "run":
+        if action == "selftest":
+            if not messagebox.askokcancel(
+                    APP_NAME, "Test setup\n\nRuns ethyl acetate in CDCl3 through every step with your ORCA at a "
+                              "fast level (r2SCAN-3c // PBE0/pcSseg-1, J with pcJ-1, Raman, TD-DFT PBE0/def2-SVP), "
+                              "using GOAT too if xtb is set up. Each step is checked: did ORCA finish, and can this "
+                              "program read the output. Shifts are compared with the published values.\n\n"
+                              f"Folder: {wd / '_setup_test'}\n{s['parallel_jobs']} ORCA jobs at a time, about 20 to "
+                              "40 minutes. Your own candidates are not touched."):
+                return
+        if action == "run" and confirm:
             idle = recent_activity(wd, [m["name"] for m in s["molecules"]] +
                                    [f"{m['name']}_{x or 'gas'}" for m in s["molecules"]
                                     for x in [m["solvent"]] + list(m.get("more_solvents", []))])
@@ -2099,7 +2506,8 @@ def run_gui() -> None:
         except OSError as e:
             messagebox.showerror(APP_NAME, f"The working folder cannot be created:\n{wd}\n\n{e}")
             return
-        save_last()
+        if s is None or confirm:
+            save_last()
         try:
             exp_rows = parse_exp_text(s.get("experimental_text", ""))
         except ValueError:
@@ -2139,13 +2547,14 @@ def run_gui() -> None:
         for i in rt.get_children():
             rt.delete(i)
         pbar["value"] = 0
-        log_line(f"{'Run' if action == 'run' else 'Job status'} started {datetime.datetime.now():%Y-%m-%d %H:%M}. "
-                 f"Log file: {lp}", "head")
+        log_line(f"{ {'run': 'Run', 'selftest': 'Setup test'}.get(action, 'Job status')} started "
+                 f"{datetime.datetime.now():%Y-%m-%d %H:%M}. Log file: {lp}", "head")
         b_start.configure(state="disabled")
         b_status.configure(state="disabled")
-        b_stop.configure(state="normal" if action == "run" else "disabled", text="■  Stop")
-        status.configure(text="Running..." if action == "run" else "Counting jobs...")
-        if action == "run":
+        b_test.configure(state="disabled")
+        b_stop.configure(state="normal" if action in ("run", "selftest") else "disabled", text="■  Stop")
+        status.configure(text={"run": "Running...", "selftest": "Testing the setup..."}.get(action, "Counting jobs..."))
+        if action in ("run", "selftest"):
             nb.select(t4)
         poll()
 
@@ -2218,7 +2627,12 @@ def run_gui() -> None:
             b_start.configure(state="normal")
             b_status.configure(state="normal")
             b_stop.configure(state="disabled", text="■  Stop")
-            if run["action"] == "run":
+            b_test.configure(state="normal")
+            if run["action"] == "selftest":
+                status.configure(text="Setup test finished: see the result window.")
+                plabel.configure(text="Setup test finished")
+                show_selftest(run["workdir"] / "_setup_test")
+            elif run["action"] == "run":
                 ok = rc == "0"
                 stopped = run["stop"] and run["stop"].exists()
                 msg = ("Stopped. Finished jobs are kept; press Start run to continue." if stopped else
@@ -2231,8 +2645,15 @@ def run_gui() -> None:
                 log_line(msg, "ok" if ok else "err")
                 if ok or not stopped:
                     load_results()
-                if ok:
+                if ok and not queue_on[0]:
                     nb.select(t6)
+                if queue_on[0]:
+                    if stopped:
+                        queue_on[0] = False
+                        queue_save()
+                        log_line("Queue paused because the run was stopped.", "warn")
+                    else:
+                        root.after(1500, queue_next)
             else:
                 status.configure(text="Job status: see the log (tab 5).")
                 nb.select(t4)
@@ -2260,7 +2681,44 @@ def run_gui() -> None:
                     p.kill()
             log_line("Force-stopped.", "err")
 
+    def show_selftest(d: Path):
+        f = d / "setup_test_report.json"
+        if not f.is_file():
+            messagebox.showerror(APP_NAME, "The setup test ended without a report. See the log on tab 5.")
+            return
+        checks = json.loads(f.read_text(encoding="utf-8"))["checks"]
+        win = tk.Toplevel(root)
+        win.title("Setup test result")
+        set_app_icon(win)
+        win.geometry("980x560")
+        fails = [c for c in checks if c["state"] == "FAIL"]
+        ttk.Label(win, text="All checks passed: this computer is ready." if not fails else
+                  f"{len(fails)} check(s) failed. The details say what to look at.",
+                  style="Ok.TLabel" if not fails else "Err.TLabel", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=10, pady=8)
+        tv = ttk.Treeview(win, columns=("state", "detail"), height=20)
+        tv.heading("#0", text="Check")
+        tv.heading("state", text="Result")
+        tv.heading("detail", text="Details")
+        tv.column("#0", width=300)
+        tv.column("state", width=70, anchor="center")
+        tv.column("detail", width=580)
+        tv.tag_configure("FAIL", foreground="#b00020")
+        tv.tag_configure("WARN", foreground="#a15c00")
+        tv.tag_configure("PASS", foreground="#1b6e20")
+        for c in checks:
+            tv.insert("", "end", text=c["name"], values=(c["state"], c["detail"]), tags=(c["state"],))
+        tv.pack(fill="both", expand=True, padx=10)
+        bf = ttk.Frame(win)
+        bf.pack(fill="x", padx=10, pady=8)
+        ttk.Button(bf, text="Open the test folder", command=lambda: open_path(d)).pack(side="left")
+        ttk.Button(bf, text="Open report.txt", command=lambda: open_path(d / "setup_test_report.txt")).pack(
+            side="left", padx=6)
+        ttk.Label(bf, text="WARN on the shifts is normal at this fast level; FAIL means a step needs attention.",
+                  style="Hint.TLabel").pack(side="left", padx=8)
+
     b_start.configure(command=lambda: launch("run"))
+    b_test.configure(command=lambda: launch("selftest"))
     b_status.configure(command=lambda: launch("status"))
     b_stop.configure(command=stop_run)
 
@@ -2279,6 +2737,7 @@ def run_gui() -> None:
         root.destroy()
 
     root.protocol("WM_DELETE_WINDOW", on_close)
+    queue_save()
 
     # ---------------------------------------------------------------- start
     refresh_tree(select=0)
