@@ -367,7 +367,8 @@ def overrides(s: dict) -> list:
         ("NMR", {"method": s["nmr_method"], "basis": s["nmr_basis"], "aux": aux_for(s["nmr_basis"]),
                  "nuclei": list(s.get("nuclei") or ["H", "C"])}, "update"),
         ("COUPLINGS", {"enabled": bool(s["couplings"]), "method": s["j_method"], "basis": s["j_basis"],
-                       "aux": aux_for(s["j_basis"])}, "update"),
+                       "aux": aux_for(s["j_basis"]),
+                       "nuclei": ["H", "C"] if s.get("j_ch") else ["H"]}, "update"),
     ]
     pr = s.get("props") or {}
     if pr:
@@ -449,6 +450,7 @@ def default_settings(mod) -> dict:
         "nmr_method": mod.NMR["method"], "nmr_basis": mod.NMR["basis"],
         "nuclei": list(mod.NMR.get("nuclei", ["H", "C"])), "solvation": getattr(mod, "SOLVATION", "cpcm"),
         "couplings": mod.COUPLINGS["enabled"], "j_method": mod.COUPLINGS["method"], "j_basis": mod.COUPLINGS["basis"],
+        "j_ch": "C" in mod.COUPLINGS.get("nuclei", ["H"]),
         "working_dir": mod.WORKING_DIR, "orca_path": mod.ORCA_PATH,
         "parallel_jobs": mod.MAX_PARALLEL_JOBS, "maxcore": mod.MAXCORE, "temperature": mod.TEMPERATURE,
         "step_report": bool(getattr(mod, "WRITE_STEP_REPORT", True)),
@@ -793,6 +795,7 @@ def run_gui() -> None:
          "numbers": tk.BooleanVar(value=True), "excel": tk.BooleanVar(value=settings.get("excel", True)),
          "pdf": tk.BooleanVar(value=settings.get("pdf", True)),
          "dp4plus": tk.BooleanVar(value=settings.get("dp4plus", True)),
+         "j_ch": tk.BooleanVar(value=settings.get("j_ch", False)),
          "client_appendix": tk.BooleanVar(value=settings.get("client_appendix", True))}
     for k in ("client_sample", "client_prepared_by", "client_name"):
         V[k] = tk.StringVar(value=str(settings.get(k, "")))
@@ -836,7 +839,7 @@ def run_gui() -> None:
             "nmr_basis": (levels_now()[2] or [V["nmr_basis"].get()])[0],
             "geometries": levels_now()[0], "nmr_methods": levels_now()[1], "nmr_bases": levels_now()[2],
             "nuclei": [el for el, _ in NUCLEI if NUC[el].get()], "solvation": V["solvation"].get(),
-            "couplings": B["couplings"].get(), "j_method": V["j_method"].get(), "j_basis": V["j_basis"].get(),
+            "couplings": B["couplings"].get(), "j_ch": B["j_ch"].get(), "j_method": V["j_method"].get(), "j_basis": V["j_basis"].get(),
             "working_dir": V["working_dir"].get().strip(), "orca_path": V["orca_path"].get().strip(),
             "parallel_jobs": V["parallel_jobs"].get(), "maxcore": V["maxcore"].get(),
             "temperature": V["temperature"].get(), "step_report": B["step_report"].get(),
@@ -1303,10 +1306,12 @@ def run_gui() -> None:
     ttk.Label(f, text=NUCLEUS_NOTE, style="Hint.TLabel", wraplength=1050, justify="left").grid(
         row=3, column=0, columnspan=3, sticky="w", padx=8, pady=(0, 4))
 
-    f = ttk.LabelFrame(t2, text=" Step 5 - 1H-1H coupling constants (J) ")
+    f = ttk.LabelFrame(t2, text=" Step 5 - coupling constants (J) ")
     f.pack(fill="x", padx=8, pady=4)
     ttk.Checkbutton(f, text="Calculate J couplings (adds one job per conformer)", variable=B["couplings"]).grid(
         row=0, column=0, columnspan=3, sticky="w", padx=8, pady=3)
+    ttk.Checkbutton(f, text="Also 1H-13C and 13C-13C couplings (slower; redoes finished J jobs once)",
+                    variable=B["j_ch"]).grid(row=0, column=3, sticky="w", padx=8, pady=3)
     cb_jm = labelled_combo(f, 1, "Functional", V["j_method"], [x[0] for x in NMR_FUNCTIONALS])
     cb_jb = labelled_combo(f, 2, "Basis set", V["j_basis"], [x[0] for x in J_BASES])
 

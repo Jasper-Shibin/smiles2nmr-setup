@@ -1794,11 +1794,13 @@ def h_environments(m, delta):
     return envs
 
 
-def _draw(mol2d, notes: dict, path_base: Path, legend: str):
+def _draw(mol2d, notes: dict, path_base: Path, legend: str, bond_notes: dict = None):
     m = Chem.Mol(mol2d)
     for a in m.GetAtoms():
         if a.GetIdx() in notes:
             a.SetProp("atomNote", notes[a.GetIdx()])
+    for b, txt in (bond_notes or {}).items():
+        m.GetBondWithIdx(b).SetProp("bondNote", txt)
     for kind in ("svg", "png"):
         try:
             d = rdMolDraw2D.MolDraw2DSVG(900, 650) if kind == "svg" else rdMolDraw2D.MolDraw2DCairo(1800, 1300)
@@ -1830,6 +1832,147 @@ def labelled_mols(m, delta):
             h_notes[i] = _fmt_list(delta[hs])
     return mol2d, c_notes, h_notes, idx_notes
 
+
+_J_COLORS = {1: "#1F77B4", 2: "#2E8B57", 3: "#4B2A7B", 4: "#D9822B", 5: "#C0392B"}
+
+
+def _coupling_sets(m, J, cfg) -> dict:
+    """{(A, B, tag): [(group_i, group_j, nJ, value)]}, one entry per pair of equivalence groups.
+    tag: '2J-3J' or '4J' for homonuclear, '1J', '2J', '3J' for heteronuclear (one picture each)."""
+    thr = cfg["couplings"]["min_report"]
+    dist = Chem.GetDistanceMatrix(m.mol)
+    gid = {i: tuple(sorted(g)) for g in m.groups for i in g}
+    nuc = [i for i, s in enumerate(m.syms) if not np.all(np.isnan(J[i]))]
+    seen, out = set(), {}
+    for x, i in enumerate(nuc):
+        for j in nuc[x + 1:]:
+            v = J[i, j]
+            if np.isnan(v) or abs(v) < thr:
+                continue
+            gi, gj = gid.get(i, (i,)), gid.get(j, (j,))
+            if gi == gj:
+                continue                    # within one equivalent set: not observable
+            key = tuple(sorted((gi, gj)))
+            if key in seen:
+                continue
+            seen.add(key)
+            a, b = sorted((m.syms[i], m.syms[j]), key=lambda s: (s != "H", s))
+            nb = int(dist[i, j])
+            if a == b:
+                if nb > 4:
+                    continue
+                tag = "1J" if nb == 1 else "2J-3J" if nb <= 3 else "4J"
+            else:
+                if nb > 3:
+                    continue
+                tag = f"{nb}J"
+            ii, jj = (i, j) if m.syms[i] == a else (j, i)
+            out.setdefault((a, b, tag), []).append((gid.get(ii, (ii,)), gid.get(jj, (jj,)), nb, float(v)))
+    return out
+
+
+def draw_couplings(m, J, res: Path, cfg) -> dict:
+    """One picture per coupling type (1H-1H, 1H-13C one-bond, 1H-13C long-range, ...): structure with all
+    H drawn, a double-headed arrow between the coupled nuclei and the J value (Hz) at the middle of the arrow."""
+    import io
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from PIL import Image
+    sets = _coupling_sets(m, J, cfg)
+    if not sets:
+        return {}
+    mh = Chem.Mol(m.mol)
+    try:
+        Chem.rdDepictor.SetPreferCoordGen(True)
+    except Exception:
+        pass
+    Chem.rdDepictor.Compute2DCoords(mh)
+    for a in mh.GetAtoms():
+        if a.GetSymbol() != "H":
+            a.SetProp("atomNote", str(a.GetIdx()))
+    W, H = 1600, 1200
+    d = rdMolDraw2D.MolDraw2DCairo(W, H)
+    o = d.drawOptions()
+    o.annotationFontScale = 0.6
+    o.padding = 0.08
+    o.bondLineWidth = 2
+    dm = rdMolDraw2D.PrepareMolForDrawing(mh, addChiralHs=False)
+    d.DrawMolecule(dm)
+    d.FinishDrawing()
+    xy = {i: (d.GetDrawCoords(i).x, d.GetDrawCoords(i).y) for i in range(dm.GetNumAtoms())}
+    base = Image.open(io.BytesIO(d.GetDrawingText())).convert("RGB")
+    written = {}
+    for (a, b, tag), pairs in sorted(sets.items()):
+        ia, ib = ISOTOPE.get(a, a), ISOTOPE.get(b, b)
+        name = f"{ia}-{ib}_{tag}"
+        what = f"{ia}-{ib} couplings, " + {"2J-3J": "geminal and vicinal (2J, 3J)", "4J": "long-range (4J)",
+                                          "1J": "one-bond (1J)", "2J": "two-bond (2J)",
+                                          "3J": "three-bond (3J)"}.get(tag, tag)
+        fig = plt.figure(figsize=(W / 150, H / 150 + 0.9), dpi=150)
+        ax = fig.add_axes([0, 0.07, 1, 0.86])
+        ax.imshow(base)
+        ax.set_xlim(0, W)
+        ax.set_ylim(H, 0)
+        ax.axis("off")
+        used = set()
+        for ga, gb, nb, v in sorted(pairs, key=lambda t: -abs(t[3])):
+            # for an equivalent set (CH3) use the member closest to the partner
+            i, j = min(((p, q) for p in ga for q in gb),
+                       key=lambda pq: np.hypot(xy[pq[0]][0] - xy[pq[1]][0], xy[pq[0]][1] - xy[pq[1]][1]))
+            (x1, y1), (x2, y2) = xy[i], xy[j]
+            c = _J_COLORS.get(nb, "#555555")
+            rad = 0.0 if nb == 1 else 0.18
+            ax.annotate("", xy=(x2, y2), xytext=(x1, y1),
+                        arrowprops=dict(arrowstyle="<->", color=c, lw=1.5, alpha=0.9, shrinkA=10, shrinkB=10,
+                                        mutation_scale=13, connectionstyle=f"arc3,rad={rad}"))
+            # label at the middle of the (curved) arrow: half-way to the Bezier control point
+            mx = (x1 + x2) / 2 - rad * (y2 - y1) / 2
+            my = (y1 + y2) / 2 + rad * (x2 - x1) / 2
+            L = max(1.0, np.hypot(x2 - x1, y2 - y1))
+            px, py = -(y2 - y1) / L, (x2 - x1) / L                         # unit normal to the arrow
+            sgn = 1 if rad >= 0 else -1
+            for _ in range(6):        # keep the label off atom symbols and off earlier labels
+                near_atom = any(np.hypot(mx - ax_, my - ay_) < 30 for ax_, ay_ in xy.values())
+                near_lab = any(np.hypot(mx - lx, my - ly) < 30 for lx, ly in used)
+                if not (near_atom or near_lab):
+                    break
+                mx, my = mx + sgn * 16 * px, my + sgn * 16 * py
+            used.add((mx, my))
+            ax.text(mx, my, f"{v:.1f}", color=c, fontsize=7.5, ha="center", va="center", weight="bold",
+                    bbox=dict(boxstyle="round,pad=0.15", fc="white", ec=c, lw=0.6, alpha=0.95))
+        fig.text(0.5, 0.965, f"{m.name}: {what}, Hz  ({m.solvent or 'gas phase'})", ha="center", va="center",
+                 fontsize=11, weight="bold", color=_BRAND if "_BRAND" in globals() else "#000000")
+        ns = sorted({p[2] for p in pairs})
+        handles = [plt.Line2D([0], [0], color=_J_COLORS.get(n, "#555555"), lw=2) for n in ns]
+        fig.legend(handles, [f"{n}J" for n in ns], loc="lower center", ncol=len(ns), frameon=False, fontsize=9)
+        fig.text(0.99, 0.01, f"|J| >= {cfg['couplings']['min_report']} Hz; equivalent H (CH3) drawn once; "
+                 "numbers = heavy-atom index", ha="right", va="bottom", fontsize=6.5, color="#777777")
+        out = res / f"{m.fname}_J_{name}.png"
+        fig.savefig(out, dpi=150)
+        plt.close(fig)
+        written[f"J_{name}"] = out
+    return written
+
+
+def write_coupling_grids(cfg, per_mol: dict):
+    """candidates_J_<type>.png: the coupling pictures of all candidates side by side."""
+    from PIL import Image
+    wd = Path(cfg["workdir"])
+    if any("/" in n for n in per_mol) or len(per_mol) < 2:
+        return
+    for key in sorted({k for d in per_mol.values() for k in d}):
+        ims = [Image.open(d[key]) for d in per_mol.values() if key in d]
+        if len(ims) < 2:
+            continue
+        cols = 2
+        w, h = max(i.width for i in ims), max(i.height for i in ims)
+        rows = (len(ims) + cols - 1) // cols
+        grid = Image.new("RGB", (cols * w, rows * h), "white")
+        for k, im in enumerate(ims):
+            grid.paste(im, ((k % cols) * w, (k // cols) * h))
+        grid.thumbnail((2400, 2400 * rows // cols + 10))
+        grid.save(wd / f"candidates_{key}.png")
 
 def write_outputs(m, delta, ref_label, J, res: Path, cfg) -> dict:
     mol2d, c_notes, h_notes, idx_notes = labelled_mols(m, delta)
@@ -1863,6 +2006,7 @@ def write_outputs(m, delta, ref_label, J, res: Path, cfg) -> dict:
                             f"{e['delta']:.2f}", m.hala.get(i, "") or m.hala.get(e["atoms"][0], "")])
 
     lines = [f"{m.name}   {m.smiles}   solvent: {m.solvent or 'gas phase'}   shifts: {ref_label}", ""]
+    drawn_j = {}
     if J is not None:
         dist = Chem.GetDistanceMatrix(m.mol)
         rows = []
@@ -1879,6 +2023,11 @@ def write_outputs(m, delta, ref_label, J, res: Path, cfg) -> dict:
                 w.writerow([ea["name"], " ".join(map(str, ea["atoms"])), f"{ea['delta']:.2f}", eb["name"],
                             " ".join(map(str, eb["atoms"])), f"{eb['delta']:.2f}", nb, f"{val:.2f}"])
         thr = cfg["couplings"]["min_report"]
+        try:
+            drawn_j = draw_couplings(m, J, res, cfg)
+        except Exception as e:
+            drawn_j = {}
+            log(f"  (could not draw the coupling pictures: {e})")
         lines.append(f"1H list (|J| >= {thr} Hz; ORCA coupling terms: {cfg['couplings']['terms']})")
         for e in sorted(envs, key=lambda e: -e["delta"]):
             js = []
@@ -1926,7 +2075,7 @@ def write_outputs(m, delta, ref_label, J, res: Path, cfg) -> dict:
     if hala_h:
         lines += ["", "Near a heavy atom (HALA, scalar calculation misses spin-orbit shift): " + ", ".join(hala_h)]
     (res / "nmr_report.txt").write_text("\n".join(lines) + "\n")
-    return {"drawn": drawn, "lines": lines}
+    return {"drawn": drawn, "lines": lines, "jpics": drawn_j}
 
 
 def write_grids(cfg, drawn_by_mol: dict):
@@ -1939,7 +2088,8 @@ def write_grids(cfg, drawn_by_mol: dict):
             continue
         try:
             img = Draw.MolsToGridImage([m for _, m in mols], molsPerRow=2, subImgSize=(700, 500),
-                                       legends=[f"{n}  ({nuc} ppm)" for n, _ in mols])
+                                       legends=[f"{n}  ({'1H-1H J, Hz' if nuc == 'J' else nuc + ' ppm'})"
+                                                for n, _ in mols])
             img.save(str(wd / f"candidates_{nuc}.png"))
         except Exception as e:
             log(f"  (could not write candidates_{nuc}.png: {e}; pip install pillow)")
@@ -2280,7 +2430,7 @@ def report(cfg, m: Molecule, tms: dict) -> dict:
     J = m.averaged_j() if cfg["couplings"]["enabled"] else None
     rep = write_outputs(m, delta, ref_label, J, res, cfg)
     log("\n".join("    " + l for l in rep["lines"]))
-    out = {"sigma": sigma, "stats": [], "rows": None, "drawn": rep["drawn"], "delta": delta,
+    out = {"sigma": sigma, "stats": [], "rows": None, "drawn": rep["drawn"], "jpics": rep.get("jpics", {}), "delta": delta,
            "ref_label": ref_label, "J": J, "confs": confs, "lines": rep["lines"]}
     lines = [f"{m.name}  {m.smiles}", f"conformers used: {len(confs)}  "
              f"(top weight {max(r['weight'] for r in confs):.2f})", f"TMS sigma: {tms}", ""]
@@ -2391,6 +2541,10 @@ def write_spectra_json(cfg, m, delta, J, out, res: Path) -> None:
 def write_combined(cfg, results: dict, mols: dict):
     wd = Path(cfg["workdir"])
     write_grids(cfg, {n: r["drawn"] for n, r in results.items()})
+    try:
+        write_coupling_grids(cfg, {n: r.get("jpics") or {} for n, r in results.items()})
+    except Exception as e:
+        log(f"  (could not write the coupling grids: {e})")
     tables = {}
     try:
         tables["DP4 (probability in %, per solvent)"] = write_dp4(cfg, results, mols)
@@ -4440,7 +4594,7 @@ def _why_page(fig, rk, names, best, p, header, col):
     fig.text(0.06, 0.32, "\n".join(rows), family="monospace", fontsize=8, va="top", color="#222222")
     total = float(diff.sum())
     fig.text(0.06, 0.12, textwrap.fill(
-        f"Taken together, the signals favour {names[best] if total >= 0 else names[run]} by a factor of about "
+        f"Taken together, the signals favour {names[best] if total >= 0 else names[run]} by a factor of about " +
         (f"{10 ** abs(total):,.0f}" if abs(total) < 3 else f"10^{abs(total):.0f}") +
         " over the other. That combined factor, shared out over all candidates, gives the percentages on page 1. "
         "Errors are calculated minus measured; a 1H error under 0.2 ppm and a 13C error under 2 ppm are typical "
