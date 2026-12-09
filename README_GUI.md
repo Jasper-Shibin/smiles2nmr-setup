@@ -2,6 +2,32 @@
 
 A window for setting up and running `smiles2nmr_vscode.py`. You can enter the SMILES, pick the method, basis set and solvent from dropdown lists, start the run, and watch its progress.
 
+## Measured spectra from Bruker JCAMP-DX files (added 2026-12-09)
+
+Tab 3 has two new boxes: **1H spectrum** and **13C spectrum**. Give each a JCAMP-DX file (.dx or .jdx).
+In TopSpin, open the processed spectrum, type `tojdx` and save the processed spectrum (not the FID).
+MestReNova, ACD and JEOL Delta can also export JCAMP-DX. The line under each box says what was read
+(nucleus, MHz, solvent, ppm range, number of peaks), so you can check the file before you run.
+
+What the run does with them (in the .py the setting is `MEASURED_SPECTRA`):
+- reads every JCAMP-DX form (plain numbers and the compressed SQZ / DIF / DUP forms, XYDATA and Bruker
+  NTUPLES, x axis in Hz or ppm, Bruker `$OFFSET`);
+- picks the peaks; 1H lines closer than 20 Hz are grouped into multiplets and integrated;
+- leaves out the residual solvent, water and TMS peaks (Fulmer 2010 values for the solvent in the file);
+- matches each computed shift to a measured peak, keeping the order of the shifts (two computed shifts may
+  share one measured peak; a peak or shift may stay unmatched);
+- writes `<name>/results/spectrum_match.csv` (computed vs measured, error, scaled error, measured range and
+  integral) and `WORKING_DIR/spectrum_match.csv` (MAE per candidate and a DP4 probability from this automatic
+  assignment). Both are also in results_all.xlsx;
+- draws your measured spectrum in black under the simulated ones, with the matched atom labels.
+
+Tab 8 (Spectra) has a new tick box, "Measured spectrum", that draws the .dx file under the candidates.
+Point at a measured peak to see which computed shift was matched to it.
+
+The automatic assignment is a quick screen. Check spectrum_match.csv, and for the final ranking type the
+assigned shifts on tab 3 (or in experimental_input.xlsx for DP4+). "Generate report" on tab 6 redoes the
+comparison from finished jobs without starting ORCA, so you can add the .dx files after a run.
+
 ## Two ways to use it
 
 **A. With your normal Python (quickest)**
