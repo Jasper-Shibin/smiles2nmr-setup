@@ -379,7 +379,7 @@ def overrides(s: dict) -> list:
     if "pdf" in s:
         out.append(("PDF_REPORT", bool(s["pdf"]), "set"))
     if "dp4plus" in s:
-        out.append(("DP4PLUS", {"enabled": bool(s["dp4plus"])}, "update"))
+        out.append(("DP4PLUS", {"enabled": bool(s["dp4plus"]), "nuclei": s.get("rank_nuclei", "H+C")}, "update"))
         out.append(("CLIENT_REPORT", {"enabled": True, "sample": s.get("client_sample", ""),
                                       "prepared_by": s.get("client_prepared_by", ""),
                                       "client": s.get("client_name", ""),
@@ -460,6 +460,7 @@ def default_settings(mod) -> dict:
         "pdf": bool(getattr(mod, "PDF_REPORT", True)),
         "multiwfn": "",
         "dp4plus": bool(getattr(mod, "DP4PLUS", {}).get("enabled", True)),
+        "rank_nuclei": getattr(mod, "DP4PLUS", {}).get("nuclei", "H+C"),
         "client_sample": getattr(mod, "CLIENT_REPORT", {}).get("sample", ""),
         "client_prepared_by": getattr(mod, "CLIENT_REPORT", {}).get("prepared_by", ""),
         "client_name": getattr(mod, "CLIENT_REPORT", {}).get("client", ""),
@@ -795,6 +796,9 @@ def run_gui() -> None:
          "client_appendix": tk.BooleanVar(value=settings.get("client_appendix", True))}
     for k in ("client_sample", "client_prepared_by", "client_name"):
         V[k] = tk.StringVar(value=str(settings.get(k, "")))
+    RANK_NUC = [("1H and 13C", "H+C"), ("1H only (ignore 13C)", "H"), ("13C only (ignore 1H)", "C")]
+    V["rank_nuclei"] = tk.StringVar(value=next((l for l, k in RANK_NUC if k == settings.get("rank_nuclei", "H+C")),
+                                               RANK_NUC[0][0]))
     PR0 = dict({"ir": True, "raman": False, "uv_ecd": False, "orbitals": True, "tddft_method": "CAM-B3LYP",
                 "tddft_basis": "def2-TZVP", "nroots": 20}, **(settings.get("props") or {}))
     PB = {k: tk.BooleanVar(value=bool(PR0[k])) for k in ("ir", "raman", "uv_ecd", "orbitals")}
@@ -841,7 +845,9 @@ def run_gui() -> None:
             "props": {**{k: PB[k].get() for k in PB}, "tddft_method": V["tddft_method"].get().strip(),
                       "tddft_basis": V["tddft_basis"].get().strip(), "nroots": V["nroots"].get().strip() or "20"},
             "multiwfn": V["multiwfn"].get().strip(),
-            "dp4plus": B["dp4plus"].get(), "client_appendix": B["client_appendix"].get(),
+            "dp4plus": B["dp4plus"].get(),
+            "rank_nuclei": next((k for l, k in RANK_NUC if l == V["rank_nuclei"].get()), "H+C"),
+            "client_appendix": B["client_appendix"].get(),
             "client_sample": V["client_sample"].get().strip(),
             "client_prepared_by": V["client_prepared_by"].get().strip(),
             "client_name": V["client_name"].get().strip(),
@@ -1897,7 +1903,10 @@ def run_gui() -> None:
         ttk.Label(cf, text=lab).grid(row=1, column=2 * c_, sticky="e", padx=(8, 2))
         ttk.Entry(cf, textvariable=V[key], width=24).grid(row=1, column=2 * c_ + 1, sticky="w")
     ttk.Checkbutton(cf, text="Add the technical appendix (DP4+ numbers, methods, references)",
-                    variable=B["client_appendix"]).grid(row=2, column=0, columnspan=4, sticky="w", padx=8, pady=2)
+                    variable=B["client_appendix"]).grid(row=2, column=0, columnspan=3, sticky="w", padx=8, pady=2)
+    ttk.Label(cf, text="Rank with").grid(row=2, column=3, sticky="e", padx=(8, 2))
+    ttk.Combobox(cf, textvariable=V["rank_nuclei"], values=[l for l, _ in RANK_NUC], state="readonly",
+                 width=22).grid(row=2, column=4, columnspan=2, sticky="w")
     cbf = ttk.Frame(cf)
     cbf.grid(row=3, column=0, columnspan=6, sticky="w", padx=8, pady=(2, 6))
     ttk.Button(cbf, text="Open experimental sheet (Excel)",
