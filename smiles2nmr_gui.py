@@ -378,6 +378,12 @@ def overrides(s: dict) -> list:
                                    "nroots": int(pr.get("nroots", 20) or 20)}, "update"))
     if "pdf" in s:
         out.append(("PDF_REPORT", bool(s["pdf"]), "set"))
+    if "dp4plus" in s:
+        out.append(("DP4PLUS", {"enabled": bool(s["dp4plus"])}, "update"))
+        out.append(("CLIENT_REPORT", {"enabled": True, "sample": s.get("client_sample", ""),
+                                      "prepared_by": s.get("client_prepared_by", ""),
+                                      "client": s.get("client_name", ""),
+                                      "technical_appendix": bool(s.get("client_appendix", True))}, "update"))
     return out
 
 
@@ -453,6 +459,11 @@ def default_settings(mod) -> dict:
                   if k in ("ir", "raman", "uv_ecd", "orbitals", "tddft_method", "tddft_basis", "nroots")},
         "pdf": bool(getattr(mod, "PDF_REPORT", True)),
         "multiwfn": "",
+        "dp4plus": bool(getattr(mod, "DP4PLUS", {}).get("enabled", True)),
+        "client_sample": getattr(mod, "CLIENT_REPORT", {}).get("sample", ""),
+        "client_prepared_by": getattr(mod, "CLIENT_REPORT", {}).get("prepared_by", ""),
+        "client_name": getattr(mod, "CLIENT_REPORT", {}).get("client", ""),
+        "client_appendix": bool(getattr(mod, "CLIENT_REPORT", {}).get("technical_appendix", True)),
     }
 
 
@@ -779,7 +790,11 @@ def run_gui() -> None:
     B = {"couplings": tk.BooleanVar(value=settings["couplings"]),
          "step_report": tk.BooleanVar(value=settings["step_report"]),
          "numbers": tk.BooleanVar(value=True), "excel": tk.BooleanVar(value=settings.get("excel", True)),
-         "pdf": tk.BooleanVar(value=settings.get("pdf", True))}
+         "pdf": tk.BooleanVar(value=settings.get("pdf", True)),
+         "dp4plus": tk.BooleanVar(value=settings.get("dp4plus", True)),
+         "client_appendix": tk.BooleanVar(value=settings.get("client_appendix", True))}
+    for k in ("client_sample", "client_prepared_by", "client_name"):
+        V[k] = tk.StringVar(value=str(settings.get(k, "")))
     PR0 = dict({"ir": True, "raman": False, "uv_ecd": False, "orbitals": True, "tddft_method": "CAM-B3LYP",
                 "tddft_basis": "def2-TZVP", "nroots": 20}, **(settings.get("props") or {}))
     PB = {k: tk.BooleanVar(value=bool(PR0[k])) for k in ("ir", "raman", "uv_ecd", "orbitals")}
@@ -826,6 +841,10 @@ def run_gui() -> None:
             "props": {**{k: PB[k].get() for k in PB}, "tddft_method": V["tddft_method"].get().strip(),
                       "tddft_basis": V["tddft_basis"].get().strip(), "nroots": V["nroots"].get().strip() or "20"},
             "multiwfn": V["multiwfn"].get().strip(),
+            "dp4plus": B["dp4plus"].get(), "client_appendix": B["client_appendix"].get(),
+            "client_sample": V["client_sample"].get().strip(),
+            "client_prepared_by": V["client_prepared_by"].get().strip(),
+            "client_name": V["client_name"].get().strip(),
             "experimental_text": exp_box.get("1.0", "end").rstrip() if exp_box is not None else
             settings.get("experimental_text", ""),
         }
@@ -1687,6 +1706,9 @@ def run_gui() -> None:
                     variable=B["excel"]).pack(anchor="w", padx=8, pady=2)
     ttk.Checkbutton(f, text="Write one PDF report with every table and picture (report.pdf in the working folder)",
                     variable=B["pdf"]).pack(anchor="w", padx=8, pady=2)
+    ttk.Checkbutton(f, text="DP4+ ranking: extra NMR job per conformer at mPW1PW91/6-31+G(d,p) and the Excel sheet "
+                            "for experimental shifts (experimental_input.xlsx)",
+                    variable=B["dp4plus"]).pack(anchor="w", padx=8, pady=2)
     of = ttk.Frame(f)
     of.pack(anchor="w", padx=8, pady=(2, 6))
     ttk.Label(of, text="Simulated spectra for a").pack(side="left")
@@ -1865,6 +1887,25 @@ def run_gui() -> None:
     ttk.Button(rf, text="Open working folder", command=lambda: open_path(V["working_dir"].get())).pack(side="left")
     ttk.Button(rf, text="Open PDF report",
                command=lambda: open_path(Path(V["working_dir"].get()) / "report.pdf")).pack(side="left", padx=6)
+    cf = ttk.LabelFrame(t6, text=" DP4+ ranking and client report ")
+    cf.pack(fill="x", padx=8, pady=(0, 6))
+    ttk.Label(cf, text="1. Open the Excel sheet and type your measured shifts into the yellow column, save and close "
+                       "it.   2. Press Generate report (no ORCA job is started).", style="Hint.TLabel").grid(
+        row=0, column=0, columnspan=6, sticky="w", padx=8, pady=(4, 2))
+    for c_, (lab, key) in enumerate((("Sample", "client_sample"), ("Prepared by", "client_prepared_by"),
+                                     ("For (client)", "client_name"))):
+        ttk.Label(cf, text=lab).grid(row=1, column=2 * c_, sticky="e", padx=(8, 2))
+        ttk.Entry(cf, textvariable=V[key], width=24).grid(row=1, column=2 * c_ + 1, sticky="w")
+    ttk.Checkbutton(cf, text="Add the technical appendix (DP4+ numbers, methods, references)",
+                    variable=B["client_appendix"]).grid(row=2, column=0, columnspan=4, sticky="w", padx=8, pady=2)
+    cbf = ttk.Frame(cf)
+    cbf.grid(row=3, column=0, columnspan=6, sticky="w", padx=8, pady=(2, 6))
+    ttk.Button(cbf, text="Open experimental sheet (Excel)",
+               command=lambda: open_path(Path(V["working_dir"].get()) / "experimental_input.xlsx")).pack(side="left")
+    ttk.Button(cbf, text="Generate report", style="Big.TButton",
+               command=lambda: launch("report")).pack(side="left", padx=6)
+    ttk.Button(cbf, text="Open client report",
+               command=lambda: open_path(Path(V["working_dir"].get()) / "client_report.pdf")).pack(side="left")
     b_mw = ttk.Button(rf, text="Orbitals in Multiwfn...", command=lambda: open_multiwfn())
     b_mw.pack(side="left")
     Tip(b_mw, "Pick an ORCA .gbw file (e.g. <candidate>\\4_NMR\\c001\\nmr.gbw). It is converted with ORCA's "
@@ -2883,14 +2924,15 @@ def run_gui() -> None:
         for i in rt.get_children():
             rt.delete(i)
         pbar["value"] = 0
-        log_line(f"{ {'run': 'Run', 'selftest': 'Setup test'}.get(action, 'Job status')} started "
+        log_line(f"{ {'run': 'Run', 'selftest': 'Setup test', 'report': 'Report'}.get(action, 'Job status')} started "
                  f"{datetime.datetime.now():%Y-%m-%d %H:%M}. Log file: {lp}", "head")
         b_start.configure(state="disabled")
         b_status.configure(state="disabled")
         b_test.configure(state="disabled")
-        b_stop.configure(state="normal" if action in ("run", "selftest") else "disabled", text="■  Stop")
-        status.configure(text={"run": "Running...", "selftest": "Testing the setup..."}.get(action, "Counting jobs..."))
-        if action in ("run", "selftest"):
+        b_stop.configure(state="normal" if action in ("run", "selftest", "report") else "disabled", text="■  Stop")
+        status.configure(text={"run": "Running...", "selftest": "Testing the setup...",
+                               "report": "Writing the DP4+ ranking and client report..."}.get(action, "Counting jobs..."))
+        if action in ("run", "selftest", "report"):
             nb.select(t4)
         poll()
 
@@ -2968,6 +3010,17 @@ def run_gui() -> None:
                 status.configure(text="Setup test finished: see the result window.")
                 plabel.configure(text="Setup test finished")
                 show_selftest(run["workdir"] / "_setup_test")
+            elif run["action"] == "report":
+                rp = run["workdir"] / "client_report.pdf"
+                if rc == "0" and rp.is_file() and rp.stat().st_mtime >= run["t0"] - 5:
+                    status.configure(text="Client report written.")
+                    log_line(f"Client report: {rp}", "ok")
+                    open_path(rp)
+                else:
+                    msg = ("No report: fill in experimental_input.xlsx first (see the log)" if rc == "0"
+                           else "Report ended with problems: see the red lines in the log.")
+                    status.configure(text=msg)
+                    log_line(msg, "err")
             elif run["action"] == "run":
                 ok = rc == "0"
                 stopped = run["stop"] and run["stop"].exists()

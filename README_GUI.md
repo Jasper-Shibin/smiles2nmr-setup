@@ -127,3 +127,19 @@ Each run saves its settings and its log in `<working folder>\gui_logs\`. Your la
 If you change the level of theory, the pipeline runs the affected jobs again and doesn't re-use the old ones. Jobs whose input is unchanged are re-used, as before.
 
 Before a run starts, the window checks the working folder for ORCA output of these candidates that changed in the last 3 minutes. If it finds any, it warns you, because two runs writing the same folders would spoil each other.
+
+## DP4+ ranking and client report (added 2026-12-09)
+
+1. Leave "DP4+ ranking" ticked on tab 3 and start the run. After the shifts, each kept conformer gets one extra
+   NMR job at the DP4+ level, PCM/mPW1PW91/6-31+G(d,p), on the same geometries. TMS also gets one at that level.
+   The run then writes `experimental_input.xlsx` in the working folder.
+2. On tab 6, click **Open experimental sheet (Excel)**. Type your measured shifts into the yellow column, then save
+   and close the file. Two carbons that are equivalent in every candidate share one row. A CH2 with two different
+   protons has rows (a) and (b): enter both shifts in either order, and they are matched to the calculated pair.
+   OH and NH protons have no row.
+3. Fill in Sample, Prepared by and For (client), then click **Generate report**. No ORCA job starts. You get
+   `dp4plus.csv` and `client_report.pdf`. The PDF has the verdict, probability bars, structures, the calculated vs
+   measured plots and, if ticked, a technical appendix with references.
+
+The DP4+ statistics are the published ones for this level (Grimblat, Zanardi & Sarotti, J. Org. Chem. 2015),
+taken from the DP4+App parameter bank (MIT licence). Molecules with elements heavier than Br are skipped.
