@@ -147,6 +147,10 @@ taken from the DP4+App parameter bank (MIT licence).
 - The client report now has two extra pages (`CLIENT_REPORT["method_pages"]`, on by default): each step
   (conformer search, optimisation, NMR, DP4/DP4+), why it is done and its literature reference; then why the
   statistics favour the winner, with the signals that move the odds most and a table of their errors.
+- **Coupling pictures:** each candidate's results folder gets one picture per coupling type,
+  `<name>_J_1H-1H_2J-3J.png`, `_J_1H-1H_4J.png` and, with `COUPLINGS["nuclei"] = ["H", "C"]` (tab 2 tick box),
+  `_J_1H-13C_1J/2J/3J.png` and `_J_13C-13C_*.png`. Double-headed arrows join the coupled nuclei and the J value (Hz)
+  sits at the middle of each arrow. `candidates_J_*.png` puts the candidates side by side.
 - **1H only:** set "Rank with" on tab 6 to "1H only (ignore 13C)" (in the .py: `DP4PLUS["nuclei"] = "H"`).
   The 13C column is then ignored even if filled in. "13C only" works the same way.
 - **Iodine and other elements heavier than Br:** DP4+ has no statistics for them, so the extra DP4+ NMR job is

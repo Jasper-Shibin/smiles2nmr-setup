@@ -61,14 +61,20 @@ elif "OPT" in kw:
     print(f"Final Gibbs free energy         ...   {e + 0.05:.8f} Eh")
 elif "SSFC" in text.upper() or "SSALL" in text.upper():
     print("FINAL SINGLE POINT ENERGY      -100.5")
-    hs = [i for i, a in enumerate(syms) if a == "H"]
+    jn = set(re.findall(r"Nuclei = all (\w+)", text)) or {"H"}
+    hs = [i for i, a in enumerate(syms) if a in jn]
     for x, i in enumerate(hs):
         for j in hs[x + 1:]:
             r = np.linalg.norm(xyz[i] - xyz[j])
             if r > 5.0:
                 continue
-            val = -12.0 if r < 2.0 else (7.0 + rng.normal(0, 0.3) if r < 3.2 else 0.3)
-            print(f" NUCLEUS A = H {i:4d} NUCLEUS B = H {j:4d}")
+            if syms[i] == syms[j] == "H":
+                val = -12.0 if r < 2.0 else (7.0 + rng.normal(0, 0.3) if r < 3.2 else 0.3)
+            elif "H" in (syms[i], syms[j]):
+                val = 140.0 if r < 1.2 else (-4.0 if r < 2.3 else (5.0 + rng.normal(0, 0.5) if r < 3.4 else 0.2))
+            else:
+                val = 35.0 if r < 1.6 else (1.0 if r < 2.6 else 3.0)
+            print(f" NUCLEUS A = {syms[i]} {i:4d} NUCLEUS B = {syms[j]} {j:4d}")
             print(" Fermi contact contribution (Hz)")
             print(f" Total            0.000    0.000    0.000     iso= {val:10.4f}")
 elif "%TDDFT" in text.upper():
