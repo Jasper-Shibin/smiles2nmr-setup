@@ -356,6 +356,8 @@ def overrides(s: dict) -> list:
         ("TEMPERATURE", float(s["temperature"]), "set"),
         ("PRESET", preset, "set"),
         ("EXPERIMENTAL_CSV", s["experimental_csv"] or None, "set"),
+        ("MEASURED_SPECTRA", {"1H": (s.get("measured_1h") or "").strip(),
+                              "13C": (s.get("measured_13c") or "").strip()}, "update"),
         ("WRITE_STEP_REPORT", bool(s["step_report"]), "set"),
         ("SPECTRA", {"enabled": True, "mhz": float(s.get("mhz", 400) or 400)}, "update"),
         ("EXCEL_EXPORT", bool(s.get("excel", True)), "set"),
@@ -457,6 +459,8 @@ def default_settings(mod) -> dict:
         "mhz": getattr(mod, "SPECTRA", {}).get("mhz", 400.0), "excel": bool(getattr(mod, "EXCEL_EXPORT", True)),
         "experimental_text": "",
         "experimental_csv": mod.EXPERIMENTAL_CSV or "",
+        "measured_1h": (getattr(mod, "MEASURED_SPECTRA", {}) or {}).get("1H", "") or "",
+        "measured_13c": (getattr(mod, "MEASURED_SPECTRA", {}) or {}).get("13C", "") or "",
         "props": {k: v for k, v in getattr(mod, "PROPERTIES", {}).items()
                   if k in ("ir", "raman", "uv_ecd", "orbitals", "tddft_method", "tddft_basis", "nroots")},
         "pdf": bool(getattr(mod, "PDF_REPORT", True)),
@@ -775,6 +779,7 @@ def run_gui() -> None:
     molecules = [dict(m) for m in settings["molecules"]]
     V = {k: tk.StringVar(value=str(settings[k])) for k in
          ("working_dir", "orca_path", "parallel_jobs", "maxcore", "temperature", "experimental_csv", "mhz",
+          "measured_1h", "measured_13c",
           "max_conformers", "energy_window", "geometry", "nmr_method", "nmr_basis", "j_method", "j_basis")}
     V["solvation"] = tk.StringVar(value=settings.get("solvation", "cpcm"))
     geos0 = settings.get("geometries") or [settings["geometry"]]
@@ -844,6 +849,7 @@ def run_gui() -> None:
             "parallel_jobs": V["parallel_jobs"].get(), "maxcore": V["maxcore"].get(),
             "temperature": V["temperature"].get(), "step_report": B["step_report"].get(),
             "experimental_csv": V["experimental_csv"].get().strip(),
+            "measured_1h": V["measured_1h"].get().strip(), "measured_13c": V["measured_13c"].get().strip(),
             "mhz": V["mhz"].get(), "excel": B["excel"].get(), "pdf": B["pdf"].get(),
             "props": {**{k: PB[k].get() for k in PB}, "tddft_method": V["tddft_method"].get().strip(),
                       "tddft_basis": V["tddft_basis"].get().strip(), "nroots": V["nroots"].get().strip() or "20"},
@@ -1447,6 +1453,56 @@ def run_gui() -> None:
     # ============ tab 3: experimental data
     t_exp = ttk.Frame(nb)
     nb.add(t_exp, text="  3  Experiment (optional)  ")
+    mf = ttk.LabelFrame(t_exp, text=" Measured spectra: JCAMP-DX files (.dx / .jdx, e.g. from Bruker TopSpin) ")
+    mf.pack(fill="x", padx=8, pady=(8, 4))
+    ttk.Label(mf, text="Give your measured 1H and/or 13C spectrum and the run compares it with every candidate: the "
+                       "peaks are picked, solvent, water and TMS peaks are left out, each computed shift is matched "
+                       "to a measured peak (automatic assignment in order of shift), and you get the errors, a DP4 "
+                       "probability per candidate and your spectrum drawn under the simulated ones. In TopSpin type "
+                       "tojdx and save the processed spectrum (not the FID). 'Generate report' on tab 6 redoes the "
+                       "comparison without new ORCA jobs.",
+              style="Hint.TLabel", wraplength=1100, justify="left").grid(row=0, column=0, columnspan=4, sticky="w",
+                                                                         padx=8, pady=(2, 4))
+    meas_notes = {}
+
+    def check_measured(nuc, key):
+        f = V[key].get().strip()
+        lab = meas_notes[key]
+        if not f:
+            lab.configure(text="none", style="Hint.TLabel")
+            return
+        if not Path(f).is_file():
+            lab.configure(text="file not found", style="Err.TLabel")
+            return
+        try:
+            sp = mod.read_jcamp(Path(f), nuc)
+            pk = mod.pick_peaks(sp, float((getattr(mod, "MEASURED_SPECTRA", {}) or {}).get("peak_threshold", 0.01)))
+        except Exception as e:
+            lab.configure(text=str(e)[:160], style="Err.TLabel")
+            return
+        warn = sp["nucleus"] and sp["nucleus"] != nuc
+        lab.configure(text=(f"WARNING: this is a {sp['nucleus']} spectrum.  " if warn else "") +
+                      f"{sp['nucleus'] or '?'} {sp['kind']}, {sp['mhz'] or '?'} MHz, solvent {sp['solvent'] or '?'}, "
+                      f"{sp['ppm'].min():.1f} to {sp['ppm'].max():.1f} ppm, {len(pk)} peaks",
+                      style="Warn.TLabel" if warn else "Ok.TLabel")
+
+    for r, (nuc, key) in enumerate((("1H", "measured_1h"), ("13C", "measured_13c")), start=1):
+        ttk.Label(mf, text=f"{nuc} spectrum").grid(row=2 * r - 1, column=0, sticky="w", padx=8, pady=2)
+        e = ttk.Entry(mf, textvariable=V[key], width=80)
+        e.grid(row=2 * r - 1, column=1, sticky="we", pady=2)
+
+        def browse(key=key):
+            p = filedialog.askopenfilename(filetypes=[("JCAMP-DX", "*.dx *.jdx *.jcamp *.DX *.JDX"),
+                                                      ("All files", "*")])
+            if p:
+                V[key].set(str(Path(p)))
+        ttk.Button(mf, text="Browse...", command=browse).grid(row=2 * r - 1, column=2, padx=4)
+        ttk.Button(mf, text="Clear", command=lambda key=key: V[key].set("")).grid(row=2 * r - 1, column=3, padx=4)
+        meas_notes[key] = ttk.Label(mf, style="Hint.TLabel")
+        meas_notes[key].grid(row=2 * r, column=1, columnspan=3, sticky="w", pady=(0, 4))
+        V[key].trace_add("write", lambda *_, n=nuc, k=key: check_measured(n, k))
+        check_measured(nuc, key)
+    mf.columnconfigure(1, weight=1)
     ttk.Label(t_exp, text="Experimental shifts", style="Head.TLabel").pack(anchor="w", padx=8, pady=(8, 0))
     ttk.Label(t_exp, text="With experimental shifts the run also gives: errors (MAE, max. error, RMSD) for every "
                           "candidate, a linear-scaling fit, DP4 probabilities for candidates in the same solvent, "
@@ -1503,7 +1559,7 @@ def run_gui() -> None:
     ttk.Button(ef, text="Clear", command=lambda: (exp_box.delete("1.0", "end"), check_exp())).pack(side="left")
     xf2 = ttk.Frame(t_exp)
     xf2.pack(fill="both", expand=True, padx=8, pady=4)
-    exp_box = tk.Text(xf2, height=18, font=("Consolas", 10), undo=True)
+    exp_box = tk.Text(xf2, height=12, font=("Consolas", 10), undo=True)
     ys2 = ttk.Scrollbar(xf2, orient="vertical", command=exp_box.yview)
     exp_box.configure(yscrollcommand=ys2.set)
     ys2.pack(side="right", fill="y")
@@ -2230,7 +2286,7 @@ def run_gui() -> None:
     nb.add(t8, text="  8  Spectra  ")
     SV = {"kind": tk.StringVar(value="1H"), "mhz": tk.StringVar(value=str(settings.get("mhz", 400))),
           "lw": tk.StringVar(value=""), "exp": tk.BooleanVar(value=True), "stack": tk.BooleanVar(value=True),
-          "sticks": tk.BooleanVar(value=False)}
+          "sticks": tk.BooleanVar(value=False), "meas": tk.BooleanVar(value=True)}
     LW_DEFAULT = {"1H": ("1.0", "Hz"), "13C": ("0.08", "ppm"), "IR": ("20", "cm-1"), "Raman": ("20", "cm-1"),
                   "UV-Vis": ("0.25", "eV"), "ECD": ("0.25", "eV")}
     side = ttk.Frame(t8)
@@ -2256,6 +2312,7 @@ def run_gui() -> None:
     lw_unit = ttk.Label(lf_, text="Hz")
     lw_unit.pack(side="left")
     ttk.Checkbutton(side, text="Experimental lines (from tab 3)", variable=SV["exp"]).pack(anchor="w", pady=(8, 0))
+    ttk.Checkbutton(side, text="Measured spectrum (.dx file, tab 3)", variable=SV["meas"]).pack(anchor="w")
     ttk.Checkbutton(side, text="Stack candidates (off = overlay)", variable=SV["stack"]).pack(anchor="w")
     ttk.Checkbutton(side, text="Show stick lines", variable=SV["sticks"]).pack(anchor="w")
     ttk.Button(side, text="Draw", command=lambda: sv_draw()).pack(fill="x", pady=(8, 2))
@@ -2454,6 +2511,8 @@ def run_gui() -> None:
                 ax.vlines([v for v, _ in ex], lo, 0, color="black", lw=1.2, label="experiment")
                 for v, lab in ex:
                     SVS["peaks"].append((v, lo, f"experiment: {lab}  {v:.2f} ppm"))
+        if SV["meas"].get() and nmr:
+            sv_draw_measured(ax, ds, kind)
         if nmr:
             ax.invert_xaxis()
             ax.set_xlabel("chemical shift (ppm)")
@@ -2473,10 +2532,76 @@ def run_gui() -> None:
                 ax.axhline(0, color="0.5", lw=0.7)
             ttl = f"{kind}, Gaussian half-width {lw:g} eV"
         ax.set_title(ttl, fontsize=10)
-        if drawn > 1 or (SV["exp"].get() and nmr):
+        if drawn > 1 or ((SV["exp"].get() or SV["meas"].get()) and nmr):
             ax.legend(fontsize=8, loc="upper left")
         fig.tight_layout()
         SVS["canvas"].draw_idle()
+
+    MEAS_CACHE = {}
+
+    def sv_measured_file(ds, kind):
+        key = "measured_1h" if kind == "1H" else "measured_13c"
+        f = V[key].get().strip()
+        if f and Path(f).is_file():
+            return Path(f)
+        for d in ds:
+            f = ((d.get("measured") or {}).get(kind) or {}).get("file")
+            if f and Path(f).is_file():
+                return Path(f)
+        return None
+
+    def sv_draw_measured(ax, ds, kind):
+        """The measured JCAMP-DX spectrum in black under the simulated ones, peaks labelled with the
+        automatic assignment of the first selected candidate."""
+        import numpy as _np
+        f = sv_measured_file(ds, kind)
+        if f is None:
+            return
+        k = (str(f), f.stat().st_mtime)
+        try:
+            if k not in MEAS_CACHE:
+                sp = mod.read_jcamp(f, kind)
+                MEAS_CACHE[k] = (sp, mod.pick_peaks(sp, float((getattr(mod, "MEASURED_SPECTRA", {}) or {})
+                                                              .get("peak_threshold", 0.01))))
+            sp, pk = MEAS_CACHE[k]
+        except Exception as e:
+            sv_note.configure(text=f"Measured spectrum {f.name} cannot be read: {e}")
+            return
+        x, y = sp["ppm"], sp["y"]
+        if SVS["curves"]:
+            pad = 0.5 if kind == "1H" else 5.0
+            lo = min(c[1].min() for c in SVS["curves"]) - pad
+            hi = max(c[1].max() for c in SVS["curves"]) + pad
+            sel = (x >= lo) & (x <= hi)
+            x, y = x[sel], y[sel]
+        if not len(y):
+            return
+        solv = []
+        for d in ds:
+            solv += ((d.get("measured") or {}).get(kind) or {}).get("solvent_peaks", [])
+        far = _np.ones(len(x), bool)
+        for sv_ in solv:
+            far &= _np.abs(x - sv_) > (0.05 if kind == "1H" else 1.0)
+        top = (y[far].max() if far.any() else y.max()) or 1.0
+        stack = SV["stack"].get()
+        scale = 1.0 if stack else max((c[2].max() for c in SVS["curves"]), default=1.0)
+        base = -1.6 if stack else 0.0
+        yy = _np.clip(y / top, -0.1, 1.15) * scale + base
+        ax.plot(x, yy, color="black", lw=0.8, label=f"measured ({f.name})")
+        assign = {}
+        if ds:
+            for row in ((ds[0].get("measured") or {}).get(kind) or {}).get("assign", []):
+                lab, calc, meas = row[:3]
+                lo_, hi_ = (row[3], row[4]) if len(row) >= 5 else (meas, meas)
+                if meas is not None:
+                    assign.setdefault((lo_, hi_), []).append(f"{lab} (calc. {calc:.2f})")
+        tol = 0.01 if kind == "1H" else 0.2
+        for p in pk:
+            if x[0] <= p["ppm"] <= x[-1]:
+                near = [v for (a, b), v in assign.items() if a - tol <= p["ppm"] <= b + tol]
+                txt = f"measured peak {p['ppm']:.3f} ppm" + (": " + "; ".join(near[0]) if near else "")
+                h = float(_np.interp(p["ppm"], x, yy))
+                SVS["peaks"].append((p["ppm"], h, txt))
 
     def _nearest(event):
         ax = SVS["ax"]
@@ -2554,7 +2679,7 @@ def run_gui() -> None:
             status.configure(text=f"Picture saved: {f}")
 
     sv_list.bind("<<ListboxSelect>>", lambda _: sv_draw())
-    for k in ("exp", "stack", "sticks"):
+    for k in ("exp", "stack", "sticks", "meas"):
         SV[k].trace_add("write", lambda *_: sv_draw())
     for k in ("mhz", "lw"):
         SV[k].trace_add("write", lambda *_: root.after(400, sv_draw))
@@ -2658,6 +2783,19 @@ def run_gui() -> None:
                                      f"{str(e).replace(str(tmp) + ': ', '')} (tab 3)"))
             if s["experimental_csv"]:
                 P.append(("warn", "The shifts typed on tab 3 are used; the CSV file on tab 4 is ignored."))
+        for nuc, key in (("1H", "measured_1h"), ("13C", "measured_13c")):
+            f = (s.get(key) or "").strip()
+            if not f:
+                continue
+            if not Path(f).is_file():
+                P.append(("err", f"Measured {nuc} spectrum not found: {f} (tab 3)"))
+                continue
+            try:
+                sp = mod.read_jcamp(Path(f), nuc)
+                if sp["nucleus"] and sp["nucleus"] != nuc:
+                    P.append(("warn", f"The file given as the {nuc} spectrum is a {sp['nucleus']} spectrum (tab 3)."))
+            except Exception as e:
+                P.append(("err", f"Measured {nuc} spectrum cannot be read: {e} (tab 3)"))
         if s["experimental_csv"] and not exp_rows and not Path(s["experimental_csv"]).is_file():
             P.append(("err", "The experimental CSV was not found (or clear the box)."))
         if not any(l == "err" for l, _ in P):

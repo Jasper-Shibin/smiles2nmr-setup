@@ -16,6 +16,9 @@ What it does, for every candidate SMILES:
      side-by-side picture of all candidates. Optional: comparison with experiment + DP4+ input file.
   9. DP4+ ranking: an extra NMR job per conformer at the DP4+ level, an Excel sheet for your experimental shifts
      (experimental_input.xlsx), then ACTION = "report" gives the probabilities and client_report.pdf.
+ 10. Measured spectra (optional, MEASURED_SPECTRA): reads your 1H / 13C JCAMP-DX files (.dx from Bruker TopSpin
+     and others), picks the peaks, matches them to every candidate, gives errors + DP4 and draws your spectrum
+     under the simulated ones.
 
 Rerunning is safe: every ORCA job that already ended with "ORCA TERMINATED NORMALLY" is reused, so
 after a crash or a reboot just press Run again.
@@ -221,6 +224,25 @@ WRITE_STEP_REPORT = True
 # (strong coupling / roofing is not simulated), Lorentzian lines. 13C: proton-decoupled. With experimental
 # data the experimental shifts are drawn as sticks pointing down under the simulated spectrum.
 SPECTRA = {"enabled": True, "mhz": 400.0, "linewidth_hz": 1.0, "c13_linewidth_ppm": 0.08}
+
+# Measured spectra to compare with (optional): JCAMP-DX files (.dx / .jdx) of your 1H and/or 13C spectrum.
+# Bruker TopSpin: type tojdx in the command line and save the processed spectrum (not the FID); MestReNova,
+# ACD and JEOL Delta can also export JCAMP-DX. The file is read (all JCAMP compressions), its peaks are picked,
+# solvent / water / TMS peaks are left out, and the rest are matched to each candidate's computed shifts
+# (automatic assignment in order of shift; 1H lines are grouped into multiplets and integrated). You get
+#   <name>\results\spectrum_match.csv   each computed shift, the measured peak it was matched to, the error
+#   WORKING_DIR\spectrum_match.csv      MAE per candidate + DP4 probability from the automatic assignment
+#   the spectrum pictures with your measured spectrum drawn under the simulated one.
+# CHECK the automatic assignment in spectrum_match.csv; for a final answer type the assigned shifts into
+# EXPERIMENTAL_CSV / experimental_input.xlsx. ACTION = "report" redoes the comparison without starting ORCA.
+MEASURED_SPECTRA = {
+    "1H": r"",                  # e.g. r"F:\NMR\sample1\1H.dx"   ("" = none)
+    "13C": r"",                 # e.g. r"F:\NMR\sample1\13C.dx"
+    "solvent": "",              # compare only candidates computed in this solvent ("" = all of them)
+    "peak_threshold": 0.01,     # ignore peaks smaller than this fraction of the tallest peak
+    "multiplet_gap_hz": 20.0,   # 1H lines closer than this belong to one multiplet
+    "mhz": None,                # only needed if the file does not give the spectrometer frequency
+}
 
 # One Excel workbook with every table of the run (WORKING_DIR\results_all.xlsx; needs: pip install openpyxl)
 EXCEL_EXPORT = True
@@ -500,6 +522,16 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
+def _measured_cfg(here: Path) -> dict:
+    ms = copy.deepcopy(globals().get("MEASURED_SPECTRA") or {})
+    for nuc in ("1H", "13C"):
+        f = (ms.get(nuc) or "").strip()
+        if f:
+            p = Path(f).expanduser()
+            ms[nuc] = str(p if p.is_absolute() else here / p)
+    return ms
+
+
 def build_config() -> dict:
     """Turn the USER SETTINGS variables into one config dict and check them."""
     here = Path(__file__).resolve().parent
@@ -530,6 +562,7 @@ def build_config() -> dict:
         "heavy_atoms": copy.deepcopy(HEAVY_ATOMS),
         "validate_basis": VALIDATE_BASIS,
         "experimental": str(exp_csv) if exp_csv else None,
+        "measured": _measured_cfg(here),
         "spectra": copy.deepcopy(globals().get("SPECTRA", {"enabled": False})),
         "levels": copy.deepcopy(globals().get("LEVELS", {"opt": [], "nmr": []})),
         "properties": copy.deepcopy(globals().get("PROPERTIES", {})),
@@ -1652,8 +1685,10 @@ def _merge_labels(labels, gap):
     return out
 
 
-def plot_spectra(datasets: list, exp: dict, path_base: Path, title: str) -> list:
-    """datasets: [(label, data)] stacked; exp: {nucleus: [(shift, label)]}. Writes <base>_1H.png etc."""
+def plot_spectra(datasets: list, exp: dict, path_base: Path, title: str, measured: dict = None) -> list:
+    """datasets: [(label, data)] stacked; exp: {nucleus: [(shift, label)]}; measured: measured_overlay().
+    Writes <base>_1H.png etc."""
+    measured = measured or {}
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -1667,12 +1702,14 @@ def plot_spectra(datasets: list, exp: dict, path_base: Path, title: str) -> list
         if not sets:
             continue
         ex = exp.get("H" if nuc == "1H" else "C", [])
-        lo = min([d["x"].min() for _, d in sets] + [c - 0.3 for c, _ in ex])
-        hi = max([d["x"].max() for _, d in sets] + [c + 0.3 for c, _ in ex])
+        mm = measured.get(nuc)
+        mk = [c for c, _ in mm["marks"]] if mm else []
+        lo = min([d["x"].min() for _, d in sets] + [c - 0.3 for c, _ in ex] + [c - 0.3 for c in mk])
+        hi = max([d["x"].max() for _, d in sets] + [c + 0.3 for c, _ in ex] + [c + 0.3 for c in mk])
         step = (sets[0][1]["x"][1] - sets[0][1]["x"][0]) if len(sets[0][1]["x"]) > 1 else 0.001
         x = np.arange(lo, hi, step)
         gap = 0.04 * (hi - lo) / 12 if nuc == "1H" else 0.012 * (hi - lo)
-        fig, ax = plt.subplots(figsize=(13, 1.6 + 1.5 * len(sets) + (1.1 if ex else 0)))
+        fig, ax = plt.subplots(figsize=(13, 1.6 + 1.5 * len(sets) + (1.1 if ex else 0) + (2.8 if mm else 0)))
         tr = blended_transform_factory(ax.transAxes, ax.transData)
         off = 0.0
         for k, (lab, d) in enumerate(reversed(sets)):
@@ -1690,8 +1727,34 @@ def plot_spectra(datasets: list, exp: dict, path_base: Path, title: str) -> list
             for c, name in _merge_labels(ex, gap):
                 ax.text(c, -0.8, name, rotation=90, ha="center", va="top", fontsize=7)
             ax.text(-0.005, -0.45, "experiment", transform=tr, ha="right", va="center", fontsize=10)
+        bottom = -1.55 if ex else -0.1
+        if mm:
+            base = bottom - 1.75
+            sel = (mm["x"] >= lo) & (mm["x"] <= hi)
+            xm, ym = mm["x"][sel], mm["y"][sel]
+            if len(ym):
+                far = np.ones(len(xm), bool)        # scale to the tallest peak that is not solvent
+                for sv in mm["solvent"]:
+                    far &= np.abs(xm - sv) > (0.05 if nuc == "1H" else 1.0)
+                top = (ym[far].max() if far.any() else ym.max()) or 1.0
+                yn = np.clip(ym / top, -0.1, 1.15)
+                if mm["kind"] == "peaks":
+                    for xv, yv in zip(xm, yn):
+                        ax.plot([xv, xv], [base, base + yv * 1.2], color="black", lw=1.0)
+                else:
+                    ax.plot(xm, base + yn * 1.2, color="black", lw=0.8)
+                for c, name in _merge_labels(mm["marks"], gap):
+                    ax.text(c, base - 0.08, name, rotation=90, ha="center", va="top", fontsize=6,
+                            color="#7a1fa2")
+                for sv in mm["solvent"]:
+                    if lo <= sv <= hi:
+                        ax.text(sv, base + 1.25, "solv.", ha="center", va="bottom", fontsize=6, color="grey")
+            ax.text(-0.005, base + 0.5, "measured", transform=tr, ha="right", va="center", fontsize=10)
+            ax.text(-0.005, base + 0.2, mm["name"][:22], transform=tr, ha="right", va="center", fontsize=7,
+                    color="grey")
+            bottom = base - (1.1 if mm["marks"] else 0.25)
         ax.set_xlim(hi, lo)
-        ax.set_ylim(-1.55 if ex else -0.1, off + (1.0 if len(sets) == 1 else 0.1))
+        ax.set_ylim(bottom, off + (1.0 if len(sets) == 1 else 0.1))
         ax.set_yticks([])
         ax.set_xlabel(f"{nuc} chemical shift (ppm)")
         ax.set_title(f"{title}: simulated {nuc} spectrum" + (" (first order)" if nuc == "1H" else ""), fontsize=11)
@@ -1703,6 +1766,600 @@ def plot_spectra(datasets: list, exp: dict, path_base: Path, title: str) -> list
         plt.close(fig)
         written.append(out)
     return written
+
+
+# ================================================================================ measured spectra (JCAMP-DX)
+# Reads the measured 1H / 13C spectrum from a JCAMP-DX file (.dx / .jdx, as written by Bruker TopSpin,
+# MestReNova, ACD, JEOL Delta ...), picks its peaks and compares them with each candidate's computed shifts.
+_SQZ = {"@": 0, **{c: i + 1 for i, c in enumerate("ABCDEFGHI")}, **{c: -(i + 1) for i, c in enumerate("abcdefghi")}}
+_DIF = {"%": 0, **{c: i + 1 for i, c in enumerate("JKLMNOPQR")}, **{c: -(i + 1) for i, c in enumerate("jklmnopqr")}}
+_DUP = {c: i + 1 for i, c in enumerate("STUVWXYZs")}
+_DATA_LABELS = ("XYDATA", "DATATABLE", "XYPOINTS", "PEAKTABLE")
+
+
+def _jcamp_label(lab: str) -> str:
+    """JCAMP labels ignore case, spaces, '-', '/' and '_' (##DATA TYPE = ##DATATYPE)."""
+    return re.sub(r"[\s\-/_]", "", lab).upper()
+
+
+def _jcamp_tokens(line: str) -> list:
+    """One data line in AFFN / PAC / SQZ / DIF / DUP form -> [(kind, value)], kind 'abs', 'dif' or 'dup'."""
+    toks, i, n = [], 0, len(line)
+    while i < n:
+        c = line[i]
+        if c in _SQZ or c in _DIF or c in _DUP:
+            j = i + 1
+            while j < n and (line[j].isdigit() or line[j] == "."):
+                j += 1
+            rest = line[i + 1:j]
+            if c in _DUP:
+                toks.append(("dup", int(float(f"{_DUP[c]}{rest}"))))
+            else:
+                v = _SQZ[c] if c in _SQZ else _DIF[c]
+                num = float(f"{'-' if v < 0 else ''}{abs(v)}{rest}")
+                toks.append(("abs" if c in _SQZ else "dif", num))
+            i = j
+        elif c.isdigit() or c in "+-.":
+            j = i + 1
+            while j < n:
+                d = line[j]
+                if d.isdigit() or d == ".":
+                    j += 1
+                elif d in "Ee" and j + 1 < n and line[j + 1] in "+-" and j + 2 < n and line[j + 2].isdigit():
+                    j += 2       # 1.5E+03 (AFFN exponent; in compressed data E is never followed by a sign)
+                else:
+                    break
+            try:
+                toks.append(("abs", float(line[i:j])))
+            except ValueError:
+                pass
+            i = j
+        elif c == "?":
+            toks.append(("abs", float("nan")))
+            i += 1
+        else:
+            i += 1
+    return toks
+
+
+def _jcamp_xyy(lines: list) -> np.ndarray:
+    """Decode (X++(Y..Y)) data lines into the raw Y values (before YFACTOR), Y-check values removed."""
+    ys, prev_dif, checks_bad = [], False, 0
+    for line in lines:
+        toks = _jcamp_tokens(line)
+        if len(toks) < 2:
+            continue
+        vals, last_kind, last_dif = [], None, 0.0
+        for kind, v in toks[1:]:                       # toks[0] is the abscissa
+            if kind == "abs":
+                vals.append(v)
+                last_kind = "abs"
+            elif kind == "dif":
+                base = vals[-1] if vals else (ys[-1] if ys else 0.0)
+                vals.append(base + v)
+                last_kind, last_dif = "dif", v
+            else:                                       # DUP repeats the previous value or difference
+                for _ in range(int(v) - 1):
+                    vals.append(vals[-1] + last_dif if last_kind == "dif" else vals[-1])
+        if prev_dif and ys and vals:                    # DIF form: first Y repeats the last Y (Y check)
+            if abs(vals[0] - ys[-1]) > 1e-6 * max(1.0, abs(ys[-1])):
+                checks_bad += 1
+            vals = vals[1:]
+        ys.extend(vals)
+        prev_dif = last_kind == "dif"
+    if checks_bad:
+        log(f"  (JCAMP-DX: {checks_bad} Y-check values did not match; the file may be damaged)")
+    return np.asarray(ys, dtype=float)
+
+
+def _jcamp_pairs(lines: list) -> list:
+    """(XY..XY) / (XYW..XYW) tables -> [(x, y)]."""
+    out = []
+    for line in lines:
+        for grp in re.split(r"[;\s]+(?=[-+.\d])", line.strip()) if "," in line else [line]:
+            nums = [float(v) for v in re.findall(r"[-+]?\d*\.?\d+(?:[Ee][-+]?\d+)?", grp)]
+            if "," in line:
+                if len(nums) >= 2:
+                    out.append((nums[0], nums[1]))
+            else:
+                out += [(nums[k], nums[k + 1]) for k in range(0, len(nums) - 1, 2)]
+    return out
+
+
+def _jcamp_blocks(text: str) -> list:
+    """Split a JCAMP-DX file into blocks: [{'ldr': {LABEL: value}, 'data': [(label, value, [lines])],
+    'pages': [{'ldr':..., 'data':...}]}]. Nested link blocks are flattened."""
+    blocks, stack, cur_target, cur_label = [], [], None, None
+
+    def new_block():
+        b = {"ldr": {}, "data": [], "pages": []}
+        stack.append(b)
+        return b
+
+    for raw in text.splitlines():
+        line = raw.split("$$", 1)[0].rstrip() if "$$" in raw else raw.rstrip()
+        if raw.lstrip().startswith("##"):
+            m = re.match(r"\s*##([^=]*)=(.*)", line if line.lstrip().startswith("##") else raw)
+            if not m:
+                continue
+            lab, val = _jcamp_label(m.group(1)), m.group(2).strip()
+            if lab == "TITLE":
+                new_block()
+            if not stack:
+                new_block()
+            b = stack[-1]
+            if lab == "END":
+                blocks.append(stack.pop())
+                cur_target = cur_label = None
+                continue
+            tgt = b["pages"][-1] if b["pages"] and lab not in ("ENDNTUPLES",) else b
+            if lab == "PAGE":
+                b["pages"].append({"ldr": {"PAGE": val}, "data": []})
+                cur_target = cur_label = None
+                continue
+            if lab in _DATA_LABELS:
+                tgt["data"].append((lab, val, []))
+                cur_target, cur_label = tgt["data"][-1][2], None
+            else:
+                tgt["ldr"].setdefault(lab, val)
+                cur_target, cur_label = None, (tgt, lab)
+        elif cur_target is not None:
+            if line.strip():
+                cur_target.append(line)
+        elif cur_label is not None and line.strip():
+            t, lab = cur_label
+            t["ldr"][lab] = (t["ldr"][lab] + " " + line.strip()).strip()
+    while stack:
+        blocks.append(stack.pop())
+    return blocks
+
+
+def _num(v, default=None):
+    try:
+        return float(str(v).strip().split()[0].strip("<>,"))
+    except (ValueError, IndexError, AttributeError):
+        return default
+
+
+def _nucleus_name(v: str) -> str:
+    s = re.sub(r"[\^<>\s]", "", str(v or ""))
+    m = re.match(r"(\d+)([A-Za-z]+)", s)
+    if m:
+        return m.group(1) + m.group(2).capitalize()
+    m = re.match(r"([A-Za-z]+)(\d+)", s)
+    return (m.group(2) + m.group(1).capitalize()) if m else s
+
+
+def read_jcamp(path, want_nucleus: str = None, mhz_fallback: float = None) -> dict:
+    """Measured NMR spectrum from a JCAMP-DX file.
+    Returns {'ppm', 'y' (both ascending in ppm), 'nucleus' ('1H', '13C' ...), 'mhz', 'solvent', 'title',
+    'kind' ('spectrum' or 'peaks'), 'file', 'notes'}."""
+    path = Path(path)
+    blocks = _jcamp_blocks(path.read_text(encoding="latin-1", errors="replace"))
+    found, fid_seen = [], False
+    for b in blocks:
+        L = b["ldr"]
+        dtype = (L.get("DATATYPE", "") + " " + L.get("NTUPLES", "")).upper()
+        if "FID" in dtype:
+            fid_seen = True
+            continue
+        if b["data"] or b["pages"]:
+            found.append(b)
+    nmr = [b for b in found if "NMR" in (b["ldr"].get("DATATYPE", "") + b["ldr"].get("NTUPLES", "")).upper()]
+    found = nmr or found
+    if want_nucleus:
+        same = [b for b in found if _nucleus_name(b["ldr"].get(".OBSERVENUCLEUS") or b["ldr"].get("$NUC1"))
+                == want_nucleus]
+        found = same or found
+    if not found:
+        if fid_seen:
+            raise ValueError(f"{path.name} holds only the FID (raw time-domain data). Export the processed "
+                             f"spectrum instead (TopSpin: command tojdx, choose the processed/real spectrum).")
+        raise ValueError(f"{path.name}: no spectrum or peak table found in this JCAMP-DX file")
+    # a full spectrum beats a peak table
+    found.sort(key=lambda b: 0 if (b["pages"] or any(d[0] == "XYDATA" for d in b["data"])) else 1)
+    b = found[0]
+    L, notes = b["ldr"], []
+    mhz = _num(L.get("$SF")) or _num(L.get(".OBSERVEFREQUENCY")) or _num(L.get("$SFO1")) or _num(L.get("$BF1"))
+    kind = "spectrum"
+    if b["pages"]:                                       # NTUPLES (Bruker real + imaginary pages)
+        def col(key):
+            return [s.strip() for s in L.get(key, "").split(",")]
+        sym = [s.upper() for s in col("SYMBOL")]
+        ix = sym.index("X") if "X" in sym else 0
+        page = None
+        for p in b["pages"]:
+            dt = " ".join(d[1] for d in p["data"]).upper().replace(" ", "")
+            if "..R)" in dt or "(R.." in dt or "R..R" in dt:
+                page = p
+                break
+        page = page or b["pages"][0]
+        lab, form, lines = page["data"][0]
+        ysym = re.search(r"\(\s*X\s*\+\+\s*\(\s*(\w)", form.upper())
+        iy = sym.index(ysym.group(1)) if ysym and ysym.group(1) in sym else min(1, len(sym) - 1)
+        units = [u.upper() for u in col("UNITS")]
+        first, last = _num(col("FIRST")[ix]), _num(col("LAST")[ix])
+        fac = col("FACTOR")
+        yfac = _num(fac[iy], 1.0) if iy < len(fac) else 1.0
+        npts = _num(page["ldr"].get("NPOINTS")) or _num((col("VARDIM") + [""])[ix])
+        y = _jcamp_xyy(lines) * yfac
+        xunits = units[ix] if ix < len(units) else "HZ"
+    else:
+        xy = [d for d in b["data"] if d[0] == "XYDATA"]
+        if xy:
+            y = _jcamp_xyy(xy[0][2]) * _num(L.get("YFACTOR"), 1.0)
+            first, last, npts = _num(L.get("FIRSTX")), _num(L.get("LASTX")), _num(L.get("NPOINTS"))
+        else:
+            lab, form, lines = b["data"][0]
+            pairs = _jcamp_pairs(lines)
+            xf, yf = _num(L.get("XFACTOR"), 1.0), _num(L.get("YFACTOR"), 1.0)
+            x = np.array([p[0] * xf for p in pairs])
+            y = np.array([p[1] * yf for p in pairs])
+            kind = "peaks" if lab == "PEAKTABLE" else "spectrum"
+            first = last = None
+            npts = len(y)
+        xunits = L.get("XUNITS", "").upper()
+    if first is not None:
+        if npts and int(npts) != len(y):
+            notes.append(f"NPOINTS says {int(npts)} but {len(y)} values were read")
+        x = np.linspace(first, last, len(y)) if len(y) > 1 else np.array([first])
+    if "HZ" in xunits:
+        mhz = mhz or mhz_fallback
+        if not mhz:
+            raise ValueError(f"{path.name}: the x axis is in Hz but the file does not give the spectrometer "
+                             f"frequency. Set MEASURED_SPECTRA['mhz'] (e.g. 400.13).")
+        ppm = x / mhz
+        off, swp = _num(L.get("$OFFSET")), _num(L.get("$SWP"))
+        if off is not None and swp and first is not None and abs(abs(first - last) - swp) < 0.01 * swp \
+                and abs(first / mhz - off) > 0.01:
+            # Bruker files whose Hz axis runs from SW to 0: $OFFSET is the shift of the first point
+            ppm = off - (first - x) / mhz
+            notes.append(f"Hz axis placed with Bruker $OFFSET ({off} ppm at the first point)")
+    elif "PPM" in xunits or not xunits:
+        ppm = x.astype(float)
+    else:
+        raise ValueError(f"{path.name}: x axis unit {xunits!r} is not an NMR shift axis (HZ or PPM expected)")
+    ref = [s.strip() for s in L.get(".SHIFTREFERENCE", "").strip("() ").split(",")]
+    if kind == "spectrum" and len(ref) >= 4:
+        pt, val = _num(ref[2]), _num(ref[3])
+        if pt and val is not None and 1 <= int(pt) <= len(ppm):
+            corr = val - ppm[int(pt) - 1]
+            if abs(corr) > 1e-4:
+                ppm = ppm + corr
+                notes.append(f"shift reference applied ({ref[1]} at {val} ppm, {corr:+.3f} ppm)")
+    nuc = _nucleus_name(L.get(".OBSERVENUCLEUS") or L.get("$NUC1") or "")
+    order = np.argsort(ppm)
+    return {"ppm": ppm[order], "y": np.asarray(y, float)[order], "nucleus": nuc or want_nucleus or "",
+            "mhz": mhz, "solvent": (L.get(".SOLVENTNAME") or L.get("$SOLVENT") or "").strip("<> "),
+            "title": L.get("TITLE", path.stem), "kind": kind, "file": str(path), "notes": notes}
+
+
+# residual solvent / water / TMS peaks (Fulmer et al., Organometallics 2010, 29, 2176), ppm
+# ORCA solvent name -> {"1H": [peaks], "13C": [(peak, half-width of its multiplet)]}
+SOLVENT_PEAKS = {
+    "chloroform": {"1H": [7.26, 1.56], "13C": [(77.16, 0.45)]},
+    "dmso": {"1H": [2.50, 3.33], "13C": [(39.52, 0.75)]},
+    "methanol": {"1H": [3.31, 4.87], "13C": [(49.00, 0.75)]},
+    "acetone": {"1H": [2.05, 2.84], "13C": [(29.84, 0.75), (206.26, 0.3)]},
+    "benzene": {"1H": [7.16, 0.40], "13C": [(128.06, 0.4)]},
+    "water": {"1H": [4.79], "13C": []},
+    "acetonitrile": {"1H": [1.94, 2.13], "13C": [(1.32, 0.6), (118.26, 0.3)]},
+    "ch2cl2": {"1H": [5.32, 1.52], "13C": [(53.84, 0.45)]},
+    "dichloromethane": {"1H": [5.32, 1.52], "13C": [(53.84, 0.45)]},
+    "thf": {"1H": [3.58, 1.72, 2.46], "13C": [(67.21, 0.45), (25.31, 0.45)]},
+    "pyridine": {"1H": [8.74, 7.58, 7.22, 4.96], "13C": [(150.35, 0.4), (135.91, 0.4), (123.87, 0.4)]},
+    "toluene": {"1H": [7.09, 7.00, 6.98, 2.09, 0.43], "13C": [(137.48, 0.4), (128.87, 0.4), (127.96, 0.4),
+                                                            (125.13, 0.4), (20.43, 0.6)]},
+}
+_SOLVENT_ALIASES = {"cdcl3": "chloroform", "dmso-d6": "dmso", "dmsod6": "dmso", "cd3od": "methanol",
+                    "methanol-d4": "methanol", "acetone-d6": "acetone", "c6d6": "benzene", "d2o": "water",
+                    "cd3cn": "acetonitrile", "cd2cl2": "ch2cl2", "thf-d8": "thf", "pyridine-d5": "pyridine",
+                    "toluene-d8": "toluene"}
+
+
+def solvent_key(name: str) -> str:
+    """'CDCl3', 'CHLOROFORM-d', 'MeOD', 'DMSO-d6' ... -> the ORCA solvent name used in SOLVENT_PEAKS."""
+    k = (name or "").strip().lower()
+    k = _SOLVENT_ALIASES.get(k, k)
+    k = re.sub(r"-d\d*$", "", k)
+    return {"meoh": "methanol", "meod": "methanol", "h2o": "water", "dmso": "dmso", "(cd3)2co": "acetone",
+            "acn": "acetonitrile", "mecn": "acetonitrile", "dcm": "ch2cl2", "tol": "toluene"}.get(k, k)
+
+
+def solvent_peak_list(solvent: str, nucleus: str) -> list:
+    """[(ppm, half-width)] of the residual solvent, water and TMS peaks to leave out."""
+    key = solvent_key(solvent)
+    sp = SOLVENT_PEAKS.get(key, {})
+    if nucleus == "1H":
+        return [(p, 0.03) for p in sp.get("1H", [])] + [(0.0, 0.03)]
+    if nucleus == "13C":
+        return list(sp.get("13C", [])) + [(0.0, 0.3)]
+    return []
+
+
+def pick_peaks(spec: dict, threshold: float = 0.01) -> list:
+    """Peak maxima of a measured spectrum: [{'ppm', 'height'}], tallest first not guaranteed.
+    A peak must stand above `threshold` x the tallest peak and 8 x the noise, and be a real maximum
+    (prominence), so ripples on top of a big line are not counted."""
+    x, y = spec["ppm"], spec["y"]
+    if spec.get("kind") == "peaks" or len(y) < 5:
+        top = max(abs(y).max(), 1e-30) if len(y) else 1.0
+        return [{"ppm": float(a), "height": float(b) / top if top else 1.0} for a, b in zip(x, y)]
+    d = np.diff(y)
+    noise = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / np.sqrt(2.0)
+    top = float(y.max())
+    thr = max(threshold * top, 8.0 * noise)
+    i = np.nonzero((y[1:-1] > y[:-2]) & (y[1:-1] >= y[2:]) & (y[1:-1] > thr))[0] + 1
+    peaks = []
+    for k in i:
+        left = np.nonzero(y[:k] > y[k])[0]
+        right = np.nonzero(y[k + 1:] > y[k])[0]
+        lmin = y[(left[-1] if len(left) else 0):k].min()
+        rmin = y[k + 1:(k + 1 + right[0]) if len(right) else len(y)].min()
+        if y[k] - max(lmin, rmin) < max(4.0 * noise, 0.5 * threshold * top):
+            continue
+        a, b_, c = y[k - 1], y[k], y[k + 1]
+        den = a - 2 * b_ + c
+        off = 0.5 * (a - c) / den if den else 0.0
+        pos = x[k] + off * (x[k + 1] - x[k - 1]) / 2.0
+        peaks.append({"ppm": float(pos), "height": float(b_ / top)})
+    return peaks
+
+
+def h_multiplets(spec: dict, peaks: list, gap_hz: float = 20.0) -> list:
+    """Group 1H lines into multiplets: [{'ppm' (centre), 'lo', 'hi', 'lines', 'area', 'solvent'}].
+    Lines marked 'solvent' stay single groups, so a CHCl3 line inside an aromatic multiplet is taken out
+    without throwing the multiplet away."""
+    mhz = spec.get("mhz") or 400.0
+    gap = gap_hz / mhz
+    pk = sorted((p for p in peaks if not p.get("solvent")), key=lambda p: p["ppm"])
+    groups = []
+    for p in pk:
+        if groups and p["ppm"] - groups[-1][-1]["ppm"] < gap:
+            groups[-1].append(p)
+        else:
+            groups.append([p])
+    out = []
+    x, y = spec["ppm"], spec["y"].copy()
+    for p in peaks:                                     # solvent lines do not count in the integrals
+        if p.get("solvent"):
+            y[np.abs(x - p["ppm"]) < 1.5 / mhz] = 0.0
+    pad = 3.0 / mhz
+    for g in groups:
+        lo, hi = g[0]["ppm"], g[-1]["ppm"]
+        w = np.array([p["height"] for p in g])
+        centre = float(np.dot(w, [p["ppm"] for p in g]) / w.sum())
+        if spec.get("kind") == "spectrum" and len(x) > 3:
+            sel = (x >= lo - pad) & (x <= hi + pad)
+            area = float(np.trapezoid(y[sel], x[sel])) if hasattr(np, "trapezoid") else float(np.trapz(y[sel], x[sel]))
+        else:
+            area = float(w.sum())
+        out.append({"ppm": centre, "lo": lo, "hi": hi, "lines": len(g), "area": max(area, 0.0), "solvent": False})
+    for p in peaks:
+        if p.get("solvent"):
+            out.append({"ppm": p["ppm"], "lo": p["ppm"], "hi": p["ppm"], "lines": 1, "area": 0.0, "solvent": True})
+    return out
+
+
+def align_shifts(calc: list, exp: list, skip_calc: float, skip_exp: list, share: float) -> list:
+    """Order-preserving assignment of computed shifts to measured peaks (both sorted ascending).
+    calc: [ppm]; exp: [ppm]; skip_exp: cost of leaving each measured peak unused; share: cost of a second
+    computed shift on the same peak (overlap). Returns, per computed shift, the index of its peak or None."""
+    n, m = len(calc), len(exp)
+    INF = float("inf")
+    dp = np.full((n + 1, m + 1, 2), INF)
+    back = {}
+    dp[0, 0, 0] = 0.0
+    for i in range(n + 1):
+        for j in range(m + 1):
+            for u in (0, 1):
+                c = dp[i, j, u]
+                if c == INF:
+                    continue
+                if i < n and j < m:                     # calc i -> peak j
+                    v = c + abs(calc[i] - exp[j]) + (share if u else 0.0)
+                    if v < dp[i + 1, j, 1]:
+                        dp[i + 1, j, 1], back[(i + 1, j, 1)] = v, (i, j, u, "a")
+                if i < n:                               # calc i unassigned
+                    v = c + skip_calc
+                    if v < dp[i + 1, j, u]:
+                        dp[i + 1, j, u], back[(i + 1, j, u)] = v, (i, j, u, "s")
+                if j < m:                               # close peak j
+                    v = c + (0.0 if u else skip_exp[j])
+                    if v < dp[i, j + 1, 0]:
+                        dp[i, j + 1, 0], back[(i, j + 1, 0)] = v, (i, j, u, "c")
+    res = [None] * n
+    state = (n, m, 0)
+    while state in back:
+        i, j, u, how = back[state]
+        if how == "a":
+            res[i] = j
+        state = (i, j, u)
+    return res
+
+
+def _scaling_fit(calc, exp):
+    """Smith-Goodman scaling: fit calc = a*exp + b on the matched pairs -> (a, b); (1, 0) if too few."""
+    calc, exp = np.asarray(calc, float), np.asarray(exp, float)
+    if len(calc) < 3 or np.ptp(exp) < 1e-6:
+        return 1.0, 0.0
+    a, b = np.polyfit(exp, calc, 1)
+    return (float(a), float(b)) if abs(a) > 1e-6 else (1.0, 0.0)
+
+
+_MEASURED_CACHE = {}
+
+
+def load_measured(cfg) -> dict:
+    """{nucleus: {'spec', 'peaks', 'multiplets', 'solvent_hits'}} for the MEASURED_SPECTRA files (read once)."""
+    ms = cfg.get("measured") or {}
+    key = json.dumps({k: v for k, v in ms.items()}, sort_keys=True, default=str)
+    stamp = tuple((Path(ms[n]).stat().st_mtime if (ms.get(n) or "").strip() and Path(ms[n]).is_file() else 0)
+                  for n in ("1H", "13C"))
+    hit = _MEASURED_CACHE.get(key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    out = {}
+    for nuc in ("1H", "13C"):
+        f = (ms.get(nuc) or "").strip()
+        if not f:
+            continue
+        p = Path(f).expanduser()
+        if not p.is_file():
+            log(f"  (measured {nuc} spectrum not found: {p})")
+            continue
+        try:
+            spec = read_jcamp(p, nuc, _num(ms.get("mhz")))
+        except Exception as e:
+            log(f"  (measured {nuc} spectrum {p.name} could not be read: {e})")
+            continue
+        if spec["nucleus"] and spec["nucleus"] != nuc:
+            log(f"  (WARNING: {p.name} is a {spec['nucleus']} spectrum but was given as {nuc})")
+        peaks = pick_peaks(spec, float(ms.get("peak_threshold", 0.01)))
+        out[nuc] = {"spec": spec, "peaks": peaks}
+        log(f"Measured {nuc} spectrum: {p.name}  ({spec['kind']}, {len(spec['ppm'])} points, "
+            f"{spec['ppm'].min():.2f} to {spec['ppm'].max():.2f} ppm, "
+            f"{spec['mhz'] or '?'} MHz, solvent {spec['solvent'] or '?'}; {len(peaks)} peaks picked)" +
+            ("".join(f"\n    note: {n}" for n in spec["notes"])))
+    _MEASURED_CACHE[key] = (stamp, out)
+    return out
+
+
+def compare_measured(cfg, m, delta, out: dict, res: Path) -> dict:
+    """Match one candidate's computed shifts to the measured peaks. Writes results/spectrum_match.csv.
+    Returns {nucleus: {'rows', 'errors', 'scaled_errors', 'MAE', ...}} (empty without measured spectra)."""
+    ms = cfg.get("measured") or {}
+    want = (ms.get("solvent") or "").strip().lower()
+    if want and solvent_key(want) != solvent_key(m.solvent):
+        return {}
+    meas = load_measured(cfg)
+    if not meas:
+        return {}
+    excl = set(cfg["heavy_atoms"]["exclude_from_stats"])
+    result = {}
+    for nuc, md in meas.items():
+        spec, peaks = md["spec"], [dict(p) for p in md["peaks"]]
+        solv = solvent_peak_list(spec["solvent"] if solvent_key(spec["solvent"]) in SOLVENT_PEAKS else m.solvent, nuc)
+        for pk in peaks:
+            pk["solvent"] = nuc != "1H" and any(abs(pk["ppm"] - sp) <= hw for sp, hw in solv)
+        if nuc == "1H" and peaks:                       # 1H: only the line nearest to each solvent position,
+            for sp, hw in solv:                         # so a multiplet next to CHCl3 keeps its other lines
+                near = min(peaks, key=lambda q: abs(q["ppm"] - sp))
+                if abs(near["ppm"] - sp) <= 0.035:
+                    near["solvent"] = True
+        if nuc == "1H":
+            envs = h_environments(m, delta)
+            calc = [{"label": e["name"], "atoms": e["atoms"], "ppm": e["delta"], "n": len(e["atoms"])}
+                    for e in envs]
+            groups = h_multiplets(spec, peaks, float(ms.get("multiplet_gap_hz", 20.0)))
+        else:
+            sym = nuc.lstrip("0123456789")
+            idx = [i for i in range(len(m.syms)) if m.syms[i] == sym and not np.isnan(delta[i])]
+            calc, seen = [], {}
+            for i in idx:                               # equivalent atoms (same averaged shift) -> one line
+                key = round(float(delta[i]), 3)
+                gid = next((g for g in m.groups if i in g), None)
+                if gid is not None and tuple(gid) in seen:
+                    seen[tuple(gid)]["atoms"].append(i)
+                    seen[tuple(gid)]["n"] += 1
+                    continue
+                c = {"label": f"{sym}{i}", "atoms": [i], "ppm": float(delta[i]), "n": 1}
+                calc.append(c)
+                if gid is not None:
+                    seen[tuple(gid)] = c
+            groups = [{"ppm": p["ppm"], "lo": p["ppm"], "hi": p["ppm"], "lines": 1, "area": p["height"],
+                       "solvent": p["solvent"]} for p in peaks]
+        use = sorted([g for g in groups if not g["solvent"]], key=lambda g: g["ppm"])
+        for c in calc:
+            c["hala"] = "/".join(sorted({m.hala[a] for a in c["atoms"] if a in m.hala}))
+            c["in_stats"] = not ({m.hala[a] for a in c["atoms"] if a in m.hala} & excl)
+        cs = sorted(calc, key=lambda c: c["ppm"])
+        if nuc == "1H":
+            tot = sum(g["area"] for g in use) or 1.0
+            nh = sum(c["n"] for c in cs)
+            for g in use:
+                g["nH"] = g["area"] / tot * nh
+            skip_exp = [0.3 * min(max(g["nH"], 0.05), 3.0) for g in use]
+            assign = align_shifts([c["ppm"] for c in cs], [g["ppm"] for g in use], 0.8, skip_exp, 0.15)
+        else:
+            skip_exp = [4.0] * len(use)
+            assign = align_shifts([c["ppm"] for c in cs], [g["ppm"] for g in use], 12.0, skip_exp, 2.0)
+        for c, j in zip(cs, assign):
+            c["peak"] = use[j] if j is not None else None
+        ok = [c for c in cs if c["peak"] is not None and c["in_stats"]]
+        errs = [c["ppm"] - c["peak"]["ppm"] for c in ok]
+        a, b = _scaling_fit([c["ppm"] for c in ok], [c["peak"]["ppm"] for c in ok])
+        for c in cs:
+            c["scaled"] = (c["ppm"] - b) / a
+        serr = [c["scaled"] - c["peak"]["ppm"] for c in ok]
+        used = {id(c["peak"]) for c in cs if c["peak"] is not None}
+        # DP4 terms, the same measured peaks for every candidate: one term per main measured peak (mean
+        # error of the shifts assigned to it, or the nearest computed shift if none was), plus one term per
+        # computed shift that found no peak (distance to the nearest main peak).
+        stat = [c for c in cs if c["in_stats"]]
+        if nuc == "1H":
+            major = [g for g in use if g.get("nH", 0) >= 0.5]
+        else:
+            hs = [c["peak"]["area"] for c in ok] or [g["area"] for g in use]
+            major = [g for g in use if g["area"] >= 0.2 * float(np.median(hs))] if hs else []
+        dp4_err = []
+        for g in major:
+            on = [c["scaled"] for c in stat if c["peak"] is g]
+            if on:
+                dp4_err.append(float(np.mean(on)) - g["ppm"])
+            elif stat:
+                dp4_err.append(min((c["scaled"] - g["ppm"] for c in stat), key=abs))
+        for c in stat:
+            if c["peak"] is None and major:
+                dp4_err.append(min((c["scaled"] - g["ppm"] for g in major), key=abs))
+        result[nuc] = {"rows": cs, "errors": errs, "scaled_errors": serr, "dp4_errors": dp4_err, "groups": groups,
+                       "unmatched_peaks": [g for g in use if id(g) not in used],
+                       "MAE": float(np.mean(np.abs(errs))) if errs else float("nan"),
+                       "MAE_scaled": float(np.mean(np.abs(serr))) if serr else float("nan"),
+                       "n": len(errs), "file": spec["file"]}
+    if result:
+        with open(res / "spectrum_match.csv", "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["nucleus", "label", "atoms", "HALA", "in_stats", "calc_ppm", "measured_ppm",
+                        "error", "calc_scaled", "error_scaled", "measured_range", "measured_nH", "lines"])
+            for nuc, r in result.items():
+                for c in sorted(r["rows"], key=lambda c: -c["ppm"]):
+                    p = c["peak"]
+                    w.writerow([nuc, c["label"], " ".join(map(str, c["atoms"])), c["hala"],
+                                "yes" if c["in_stats"] else "no", f"{c['ppm']:.3f}",
+                                f"{p['ppm']:.3f}" if p else "not found",
+                                f"{c['ppm'] - p['ppm']:+.3f}" if p else "",
+                                f"{c['scaled']:.3f}",
+                                f"{c['scaled'] - p['ppm']:+.3f}" if p else "",
+                                f"{p['hi']:.3f}-{p['lo']:.3f}" if p and p["hi"] != p["lo"] else "",
+                                f"{p['nH']:.2f}" if p and "nH" in p else "", p["lines"] if p else ""])
+                for g in sorted(r["unmatched_peaks"], key=lambda g: -g["ppm"]):
+                    w.writerow([nuc, "(unassigned measured peak)", "", "", "", "", f"{g['ppm']:.3f}", "", "", "",
+                                f"{g['hi']:.3f}-{g['lo']:.3f}" if g["hi"] != g["lo"] else "",
+                                f"{g['nH']:.2f}" if "nH" in g else "", g["lines"]])
+        for nuc, r in result.items():
+            log(f"    measured {nuc}: {r['n']} shifts matched, MAE {r['MAE']:.3f} ppm "
+                f"(after scaling {r['MAE_scaled']:.3f}); {len(r['unmatched_peaks'])} measured peaks left over")
+    return result
+
+
+def measured_overlay(cfg, match: dict = None) -> dict:
+    """{nucleus: {'x', 'y', 'marks': [(ppm, label)], 'solvent': [ppm]}} for drawing under the simulated spectra."""
+    meas = load_measured(cfg)
+    out = {}
+    for nuc, md in meas.items():
+        spec = md["spec"]
+        marks, solv = [], []
+        if match and nuc in match:
+            by_peak = {}
+            for c in match[nuc]["rows"]:
+                if c["peak"] is not None:
+                    by_peak.setdefault(id(c["peak"]), (c["peak"]["ppm"], []))[1].append(c["label"])
+            marks = [(p, ", ".join(l)) for p, l in by_peak.values()]
+            solv = [g["ppm"] for g in match[nuc]["groups"] if g["solvent"]]
+        out[nuc] = {"x": spec["ppm"], "y": spec["y"], "kind": spec["kind"], "marks": marks, "solvent": solv,
+                    "name": Path(spec["file"]).name}
+    return out
 
 
 def write_excel(cfg, results: dict, extra_tables: dict) -> Path:
@@ -2484,13 +3141,20 @@ def report(cfg, m: Molecule, tms: dict) -> dict:
     if cfg["experimental"]:
         log("\n".join("    " + l for l in lines[4:]))
     out["summary_lines"] = lines
+    out["measured"] = {}
+    if any((cfg.get("measured") or {}).get(k) for k in ("1H", "13C")):
+        try:
+            out["measured"] = compare_measured(cfg, m, delta, out, res)
+        except Exception as e:
+            log(f"  (measured spectrum could not be compared: {e})")
     if (cfg.get("spectra") or {}).get("enabled"):
         try:
             out["spectrum"] = spectrum_data(m, delta, J, cfg)
             ex = {}
             for e in out["rows"] or []:
                 ex.setdefault(e["nucleus"], []).append((e["exp"], e["label"]))
-            if not plot_spectra([(m.name, out["spectrum"])], ex, res / f"{m.fname}_spectrum", m.name):
+            ov = measured_overlay(cfg, out["measured"]) if out["measured"] else None
+            if not plot_spectra([(m.name, out["spectrum"])], ex, res / f"{m.fname}_spectrum", m.name, ov):
                 log("  (no spectra pictures: pip install matplotlib)")
         except Exception as e:
             log(f"  (spectra could not be drawn: {e})")
@@ -2532,9 +3196,16 @@ def write_spectra_json(cfg, m, delta, J, out, res: Path) -> None:
     for e in out.get("rows") or []:
         exp.setdefault(e["nucleus"], []).append([e["exp"], e["label"]])
     sticks = {k: [list(map(float, v)) for v in st] for k, st in ((out.get("props") or {}).get("sticks") or {}).items()}
+    meas = {}
+    for nuc, r in (out.get("measured") or {}).items():
+        meas[nuc] = {"file": r["file"], "MAE": r["MAE"], "n": r["n"],
+                     "assign": [[c["label"], round(c["ppm"], 3)] +
+                                ([round(c["peak"][k], 3) for k in ("ppm", "lo", "hi")] if c["peak"] else
+                                 [None, None, None]) for c in r["rows"]],
+                     "solvent_peaks": [round(g["ppm"], 3) for g in r["groups"] if g["solvent"]]}
     data = {"name": m.name, "file_name": m.fname, "solvent": m.solvent, "level": m.level,
             "mhz": float((cfg.get("spectra") or {}).get("mhz", 400.0)), "H": H, "nuclei": other, "exp": exp,
-            "sticks": sticks, "smiles": m.smiles}
+            "sticks": sticks, "smiles": m.smiles, "measured": meas}
     (res / "spectra.json").write_text(json.dumps(data, indent=1))
 
 
@@ -2550,6 +3221,10 @@ def write_combined(cfg, results: dict, mols: dict):
         tables["DP4 (probability in %, per solvent)"] = write_dp4(cfg, results, mols)
     except Exception as e:
         log(f"  (DP4 could not be worked out: {e})")
+    try:
+        tables["Match with the measured spectra (automatic assignment)"] = write_measured_match(cfg, results, mols)
+    except Exception as e:
+        log(f"  (measured-spectrum comparison table could not be written: {e})")
     if (cfg.get("spectra") or {}).get("enabled") and len(results) > 1:
         by_solvent = {}
         for n in results:
@@ -2562,10 +3237,16 @@ def write_combined(cfg, results: dict, mols: dict):
             ex = {}
             for e in first["rows"] or []:
                 ex.setdefault(e["nucleus"], []).append((e["exp"], e["label"]))
+            ov = None
+            matched = [results[n]["measured"] for n in names if results[n].get("measured")]
+            if matched:
+                ov = measured_overlay(cfg, None)
+                for nuc in ov:
+                    ov[nuc]["solvent"] = [g["ppm"] for g in matched[0].get(nuc, {}).get("groups", []) if g["solvent"]]
             try:
                 tag = f"{solv or 'gas'}" + (f"_{lvl.replace(' // ', '__')}" if lvl else "")
                 plot_spectra(sets, ex, wd / f"spectra_{tag}", f"candidates in {solv or 'gas phase'}" +
-                             (f", {lvl}" if lvl else ""))
+                             (f", {lvl}" if lvl else ""), ov)
             except Exception as e:
                 log(f"  (combined spectra could not be drawn: {e})")
     try:
@@ -2583,6 +3264,48 @@ def write_combined(cfg, results: dict, mols: dict):
                 log("  (no Excel workbook: pip install openpyxl)")
             except Exception as e:
                 log(f"  (Excel workbook could not be written: {e})")
+
+
+def write_measured_match(cfg, results: dict, mols: dict) -> list:
+    """Candidates vs the measured spectra: MAE and DP4 from the automatic assignment (spectrum_match.csv)."""
+    names = [n for n in results if results[n].get("measured")]
+    if not names:
+        return []
+    wd = Path(cfg["workdir"])
+    by_group = {}
+    for n in names:
+        by_group.setdefault(mols[n].group, []).append(n)
+    head = ["solvent", "level", "candidate", "1H matched", "1H MAE", "1H MAE scaled", "13C matched", "13C MAE",
+            "13C MAE scaled", "DP4 1H %", "DP4 13C %", "DP4 all %"]
+    table = [head]
+    lines = []
+    for (solv, lvl), grp in by_group.items():
+        errs = {}
+        for nuc, key in (("1H", "H"), ("13C", "C")):
+            if all(nuc in results[n]["measured"] and results[n]["measured"][nuc]["dp4_errors"] for n in grp):
+                errs[key] = [results[n]["measured"][nuc]["dp4_errors"] for n in grp]
+        prob = dp4(errs) if len(grp) > 1 else {}
+        lines.append(f"Measured spectra vs candidates in {solv or 'gas phase'}" + (f" ({lvl})" if lvl else "") +
+                     " - automatic assignment, check <name>/results/spectrum_match.csv:")
+        lines.append(f"  {'candidate':<20}{'1H n':>6}{'MAE':>8}{'13C n':>7}{'MAE':>8}{'DP4 H':>8}{'DP4 C':>8}"
+                     f"{'DP4 all':>9}")
+        for k, n in enumerate(grp):
+            r = results[n]["measured"]
+            h, c = r.get("1H", {}), r.get("13C", {})
+
+            def p(key):
+                return f"{prob[key][k]:.1f}" if key in prob else ""
+            allp = p("all") or (p("H") if "H" in prob else p("C"))
+            table.append([solv, lvl or "", n.split("/")[0], h.get("n", ""), _f(h.get("MAE", float("nan"))),
+                          _f(h.get("MAE_scaled", float("nan"))), c.get("n", ""), _f(c.get("MAE", float("nan"))),
+                          _f(c.get("MAE_scaled", float("nan"))), p("H"), p("C"), allp])
+            lines.append(f"  {n.split('/')[0]:<20}{h.get('n', ''):>6}{_f(h.get('MAE', float('nan'))):>8}"
+                         f"{c.get('n', ''):>7}{_f(c.get('MAE', float('nan'))):>8}{p('H'):>8}{p('C'):>8}{allp:>9}")
+    with open(wd / "spectrum_match.csv", "w", newline="") as fh:
+        csv.writer(fh).writerows(table)
+    log("\n" + "\n".join(lines))
+    log(f"Comparison with the measured spectra: {wd / 'spectrum_match.csv'}")
+    return table
 
 
 def write_dp4(cfg, results: dict, mols: dict) -> list:
@@ -4110,43 +4833,53 @@ def _sheet_title(solvent: str) -> str:
     return re.sub(r"[\[\]:*?/\\]", "_", f"Shifts_{solvent or 'gas'}")[:31]
 
 
-def map_to_reference(mols: list) -> list:
-    """Candidates of one group can list their atoms in a different order (a diastereomer written as another
-    SMILES). The experimental sheet uses the first candidate's atom numbers, so every other candidate gets
-    m.refmap: refmap[i] = its own index of the reference atom i (None = same numbering). Among the symmetry-
-    equivalent matches the one closest to the identity is used. Returns the candidates that do not share the
-    reference's bonding (different constitution): they cannot share one sheet and are left out."""
-    ref = mols[0]
-    ref.refmap = None
-    skipped = []
-    for m in mols[1:]:
-        m.refmap = None
-        if m.syms == ref.syms and all(
-                m.mol.GetBondBetweenAtoms(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) is not None
-                for b in ref.mol.GetBonds()) and m.mol.GetNumBonds() == ref.mol.GetNumBonds():
-            continue                                      # same numbering already
-        q = Chem.RemoveHs(ref.mol)
-        t = Chem.RemoveHs(m.mol)
-        matches = t.GetSubstructMatches(q, useChirality=False, uniquify=False, maxMatches=10000) \
-            if q.GetNumAtoms() == t.GetNumAtoms() else ()
-        if not matches:
-            skipped.append(m)
-            continue
-        heavy_ref = [a.GetIdx() for a in ref.mol.GetAtoms() if a.GetSymbol() != "H"]
-        heavy_m = [a.GetIdx() for a in m.mol.GetAtoms() if a.GetSymbol() != "H"]
-        best = max(matches, key=lambda mt: sum(heavy_ref[k] == heavy_m[v] for k, v in enumerate(mt)))
-        amap = {heavy_ref[k]: heavy_m[v] for k, v in enumerate(best)}
-        for hr, hm in list(amap.items()):                 # H atoms: pair them per heavy atom, in index order
-            hs_r = sorted(n.GetIdx() for n in ref.mol.GetAtomWithIdx(hr).GetNeighbors() if n.GetSymbol() == "H")
-            hs_m = sorted(n.GetIdx() for n in m.mol.GetAtomWithIdx(hm).GetNeighbors() if n.GetSymbol() == "H")
-            if len(hs_r) != len(hs_m):
+def _map_one(ref, m):
+    """refmap of m onto ref (None = same numbering already), or False when the bonding differs."""
+    if m.syms == ref.syms and m.mol.GetNumBonds() == ref.mol.GetNumBonds() and all(
+            m.mol.GetBondBetweenAtoms(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) is not None
+            for b in ref.mol.GetBonds()):
+        return None
+    q, t = Chem.RemoveHs(ref.mol), Chem.RemoveHs(m.mol)
+    if q.GetNumAtoms() != t.GetNumAtoms() or len(m.syms) != len(ref.syms):
+        return False
+    matches = t.GetSubstructMatches(q, useChirality=False, uniquify=False, maxMatches=10000)
+    if not matches:
+        return False
+    heavy_ref = [a.GetIdx() for a in ref.mol.GetAtoms() if a.GetSymbol() != "H"]
+    heavy_m = [a.GetIdx() for a in m.mol.GetAtoms() if a.GetSymbol() != "H"]
+    best = max(matches, key=lambda mt: sum(heavy_ref[k] == heavy_m[v] for k, v in enumerate(mt)))
+    amap = {heavy_ref[k]: heavy_m[v] for k, v in enumerate(best)}
+    for hr, hm in list(amap.items()):                     # H atoms: paired per heavy atom, in index order
+        hs_r = sorted(n.GetIdx() for n in ref.mol.GetAtomWithIdx(hr).GetNeighbors() if n.GetSymbol() == "H")
+        hs_m = sorted(n.GetIdx() for n in m.mol.GetAtomWithIdx(hm).GetNeighbors() if n.GetSymbol() == "H")
+        if len(hs_r) != len(hs_m):
+            return False
+        amap.update(zip(hs_r, hs_m))
+    if len(amap) != len(ref.syms):
+        return False
+    return np.array([amap[i] for i in range(len(ref.syms))])
+
+
+def skeleton_groups(mols: list) -> list:
+    """Split the candidates of one solvent into sets with the same bonding (stereoisomers of one skeleton).
+    Inside a set every candidate gets m.refmap onto the set's first candidate (its atom numbers are used in the
+    experimental sheet). Constitutional isomers end up in different sets, each with its own block of rows."""
+    sets = []
+    for m in mols:
+        for st in sets:
+            rm = _map_one(st[0], m)
+            if rm is not False:
+                m.refmap = rm
+                st.append(m)
                 break
-            amap.update(zip(hs_r, hs_m))
-        if len(amap) != len(ref.syms):
-            skipped.append(m)
-            continue
-        m.refmap = np.array([amap[i] for i in range(len(ref.syms))])
-    return skipped
+        else:
+            m.refmap = None
+            sets.append([m])
+    return sets
+
+
+def _block_prefix(sets, b) -> str:
+    return "" if len(sets) == 1 else f"S{b + 1}|"
 
 
 def _rv(m, arr):
@@ -4246,6 +4979,9 @@ def write_exp_sheet(cfg, groups: dict, results: dict) -> Path:
             "   'C 2, 6' = two carbons that are equivalent in every candidate: one value for both.",
             "   '(a)' and '(b)' = two different protons on the same CH2: enter both shifts in any order.",
             "   OH / NH protons have no row: DP4+ leaves exchangeable protons out.",
+            "   Candidates with different bonding (constitutional isomers) get one block each: enter the measured",
+            "   shifts in every block as you assign them to that structure. An empty block is filled automatically",
+            "   from the first filled block by matching the shifts in sorted order (per nucleus).",
             "3. The grey columns show what each candidate predicts, as a help for assigning. They are not used.",
             "4. Save and close Excel, set ACTION = \"report\" in the script (or press 'Generate report' in the",
             "   window) and run it. You get the ranking and client_report.pdf in the same folder."]):
@@ -4253,46 +4989,69 @@ def write_exp_sheet(cfg, groups: dict, results: dict) -> Path:
     ws.column_dimensions["A"].width = 110
     for solv, mols in groups.items():
         sh = wb.create_sheet(_sheet_title(solv))
-        rows = exp_rows(mols)
-        heavy = _beyond_dp4(mols)
-        skip = hala_row_keys(cfg, mols, rows) if heavy else set()
+        sets = skeleton_groups(mols)
+        ncalc = max(len(st) for st in sets)
         cols = ["Row key", "Nucleus", "Position", "Experimental shift (ppm)"] + \
-               [f"Calc. {m.fname} (ppm)" for m in mols] + ["Atoms"]
+               ([f"Calc. {m.fname} (ppm)" for m in mols] if len(sets) == 1 else
+                [f"Calc. {k + 1} (ppm)" for k in range(ncalc)]) + ["Atoms"]
         for c, t in enumerate(cols, 1):
             cell = sh.cell(row=1, column=c, value=t)
             cell.font = Font(bold=True, color="FFFFFF")
             cell.fill = head
             cell.alignment = Alignment(wrap_text=True, vertical="center")
-        for r, row in enumerate(rows, 2):
-            sh.cell(row=r, column=1, value=row["key"]).font = Font(color="999999")
-            sh.cell(row=r, column=2, value="13C" if row["nucleus"] == "C" else "1H")
-            sh.cell(row=r, column=3, value=row["label"] + (f"  [next to {'/'.join(heavy)}: not used in ranking]"
-                                                           if row["key"] in skip else ""))
-            e = sh.cell(row=r, column=4, value=old.get((sh.title, row["key"])))
-            e.fill = yellow
-            e.number_format = "0.00"
-            for k, m in enumerate(mols):
-                d = _rv(m, results[m.name]["delta"])
-                v = row_value(row, -d)          # sort on -delta = sort on sigma
-                v = -v if row["nparts"] == 1 else -(v[0] if row["part"] == 0 else v[1])
-                c = sh.cell(row=r, column=5 + k, value=None if np.isnan(v) else round(float(v), 2))
-                c.font = Font(color="777777")
-                c.number_format = "0.00"
-            sh.cell(row=r, column=5 + len(mols), value=" ".join(map(str, row["atoms"]))).font = Font(color="999999")
-        for c, wdt in enumerate([12, 8, 44 if skip else 22, 16] + [16] * len(mols) + [14], 1):
+        r = 2
+        wide = False
+        for b, st in enumerate(sets):
+            pre = _block_prefix(sets, b)
+            rows = exp_rows(st)
+            heavy = _beyond_dp4(st)
+            skip = hala_row_keys(cfg, st, rows) if heavy else set()
+            wide = wide or bool(skip)
+            top = r
+            if len(sets) > 1:
+                names = ", ".join(m.fname for m in st)
+                hc = sh.cell(row=r, column=2, value=f"Structure {b + 1}: {names}  (positions use the atom numbers "
+                                                    f"of {st[0].fname}; enter the shifts as assigned to it)")
+                hc.font = Font(bold=True, color=_BRAND.lstrip("#"))
+                for k, m in enumerate(st):
+                    sh.cell(row=r, column=5 + k, value=m.fname).font = Font(bold=True, color="777777")
+                r += 1
+            for row in rows:
+                key = pre + row["key"]
+                sh.cell(row=r, column=1, value=key).font = Font(color="999999")
+                sh.cell(row=r, column=2, value="13C" if row["nucleus"] == "C" else "1H")
+                sh.cell(row=r, column=3, value=row["label"] + (f"  [next to {'/'.join(heavy)}: not used in "
+                                                               "ranking]" if row["key"] in skip else ""))
+                val = old.get((sh.title, key))
+                if val is None and b == 0:
+                    val = old.get((sh.title, row["key"]))     # typed in before the sheet had blocks
+                e = sh.cell(row=r, column=4, value=val)
+                e.fill = yellow
+                e.number_format = "0.00"
+                for k, m in enumerate(st):
+                    d = _rv(m, results[m.name]["delta"])
+                    v = row_value(row, -d)          # sort on -delta = sort on sigma
+                    v = -v if row["nparts"] == 1 else -(v[0] if row["part"] == 0 else v[1])
+                    c = sh.cell(row=r, column=5 + k, value=None if np.isnan(v) else round(float(v), 2))
+                    c.font = Font(color="777777")
+                    c.number_format = "0.00"
+                sh.cell(row=r, column=5 + ncalc, value=" ".join(map(str, row["atoms"]))).font = Font(color="999999")
+                r += 1
+            png = st[0].root / "results" / f"{st[0].fname}_atom_numbers.png"
+            if png.is_file():
+                try:
+                    from openpyxl.drawing.image import Image as XLImage
+                    img = XLImage(str(png))
+                    scale = 380.0 / max(img.width, 1)
+                    img.width, img.height = img.width * scale, img.height * scale
+                    sh.add_image(img, chr(64 + len(cols) + 2) + str(top))
+                except Exception:
+                    pass
+            r += 1 if len(sets) > 1 else 0
+        for c, wdt in enumerate([14, 8, 44 if wide else 22, 16] + [16] * ncalc + [14], 1):
             sh.column_dimensions[chr(64 + c)].width = wdt
         sh.row_dimensions[1].height = 32
         sh.freeze_panes = "D2"
-        png = mols[0].root / "results" / f"{mols[0].fname}_atom_numbers.png"
-        if png.is_file():
-            try:
-                from openpyxl.drawing.image import Image as XLImage
-                img = XLImage(str(png))
-                scale = 380.0 / max(img.width, 1)
-                img.width, img.height = img.width * scale, img.height * scale
-                sh.add_image(img, chr(64 + len(cols) + 2) + "2")
-            except Exception:
-                pass
     tmp = path.with_suffix(".tmp.xlsx")
     wb.save(tmp)
     try:
@@ -4337,13 +5096,12 @@ def _t_logsf(x, prm):
     return math.log(max(1e-300, 1.0 - t_cdf(abs((x - mu) / s), n)))
 
 
-def dp4plus_rank(cfg, mols: list, results: dict, tms_dp4: dict, exp: dict, sheet: str) -> dict:
-    """DP4+ for one group of candidates. Returns probabilities (%), errors and the data for the plots."""
-    solvent = mols[0].solvent
-    prm, key = dp4_params(cfg, solvent)
-    rows = [r for r in exp_rows(mols)]
-    data = []                                   # (row, exp value)
-    pairs = {}
+def _sheet_data(st, exp, sheet, pre) -> tuple:
+    """Rows of one skeleton block and the (row, measured value) pairs typed in for it."""
+    rows = exp_rows(st)
+    for r in rows:
+        r["key"] = pre + r["key"]
+    data, pairs = [], {}
     for r in rows:
         if r["nparts"] == 2:
             pairs.setdefault(r["key"][:-1], []).append(r)
@@ -4364,34 +5122,98 @@ def dp4plus_rank(cfg, mols: list, results: dict, tms_dp4: dict, exp: dict, sheet
             data.append((dict(sib, part=1), lo_e))
             continue
         data.append((r, v))
+    return rows, data
+
+
+def _auto_assign(st, rows, src_data, use_nuc, d) -> tuple:
+    """Empty block of a constitutional isomer: give its rows the measured values of another block, matched in
+    sorted order per nucleus (largest measured shift to largest calculated shift, as in the original DP4).
+    Rows are one value each here (a CH2 pair counts as two rows). Needs the same number of rows per nucleus."""
+    out, notes = [], []
+    for nuc in ("C", "H"):
+        if nuc not in use_nuc:
+            continue
+        vals = sorted((e for r, e in src_data if r["nucleus"] == nuc), reverse=True)
+        if not vals:
+            continue
+        mine = []
+        for r in rows:
+            if r["nucleus"] != nuc:
+                continue
+            mine.append(dict(r))
+        if len(mine) != len(vals):
+            notes.append(f"{nuc}: {len(vals)} measured values but {len(mine)} positions, so {nuc} is not used")
+            continue
+        calc = []
+        for r in mine:
+            v = row_value(r, -d)
+            calc.append(-v if r["nparts"] == 1 else -(v[0] if r["part"] == 0 else v[1]))
+        order = np.argsort(calc)[::-1]
+        for rank, k in enumerate(order):
+            out.append((mine[k], vals[rank]))
+        notes.append(f"{nuc}: {len(vals)} shifts matched in sorted order")
+    return out, "; ".join(notes) or "nothing to match"
+
+
+def dp4plus_rank(cfg, mols: list, results: dict, tms_dp4: dict, exp: dict, sheet: str) -> dict:
+    """DP4+ for one group of candidates. Returns probabilities (%), errors and the data for the plots."""
+    solvent = mols[0].solvent
+    prm, key = dp4_params(cfg, solvent)
+    sets = skeleton_groups(mols)
     use_nuc = _rank_nuclei(cfg)
-    data = [(r, e) for r, e in data if r["nucleus"] in use_nuc]
-    nuc_n = {n: sum(1 for r, _ in data if r["nucleus"] == n) for n in ("H", "C")}
-    out = {"key": key, "params": prm is not None, "n": nuc_n, "cands": [], "method": "DP4+"}
+    per_set = []                                # (rows, data) per skeleton
+    for b, st in enumerate(sets):
+        rows, data = _sheet_data(st, exp, sheet, _block_prefix(sets, b))
+        per_set.append((rows, [(r, e) for r, e in data if r["nucleus"] in use_nuc]))
+    filled = next((k for k, (_, d) in enumerate(per_set) if d), None)
+    out = {"key": key, "params": prm is not None, "cands": [], "method": "DP4+", "auto": []}
+    if filled is not None and len(sets) > 1:
+        for b, (rows, data) in enumerate(per_set):
+            if data:
+                continue
+            data, msg = _auto_assign(sets[b], rows, per_set[filled][1], use_nuc,
+                                     np.asarray(results[sets[b][0].name]["delta"]))
+            per_set[b] = (rows, data)
+            out["auto"].append(f"{', '.join(m.fname for m in sets[b])}: {msg}")
+            log(f"  experimental block for {', '.join(m.fname for m in sets[b])} was empty: {msg}")
     sig_dp4 = {m.name: _rv(m, m.sigma_dp4()) if _dp4_applies(m) else None for m in mols}
-    use_dp4 = prm is not None and all(s is not None for s in sig_dp4.values()) and \
+    count = lambda d: {n: sum(1 for r, _ in d if r["nucleus"] == n) for n in ("H", "C")}
+    nuc_n = count(per_set[filled][1]) if filled is not None else {"H": 0, "C": 0}
+    use_dp4 = prm is not None and all(s_ is not None for s_ in sig_dp4.values()) and \
         all(tms_dp4.get(n) for n in ("H", "C") if nuc_n[n])
     if not use_dp4:
         out["method"] = "DP4 (fallback)"
         heavy = _beyond_dp4(mols)
         if heavy:
-            skip = hala_row_keys(cfg, mols, rows)
-            dropped = [r["label"] for r, _ in data if r["key"] in skip]
-            data = [(r, e) for r, e in data if r["key"] not in skip]
-            nuc_n = {n: sum(1 for r, _ in data if r["nucleus"] == n) for n in ("H", "C")}
-            out["n"] = nuc_n
+            dropped = []
+            for b, (rows, data) in enumerate(per_set):
+                skip = hala_row_keys(cfg, sets[b], rows)
+                dropped += [r["label"] for r, _ in data if r["key"] in skip]
+                per_set[b] = (rows, [(r, e) for r, e in data if r["key"] not in skip])
             out["method"] = "DP4"
             out["heavy"] = heavy
             out["excluded"] = sorted(set(dropped))
             log(f"  {'/'.join(heavy)} is outside DP4+: ranking with DP4 (Smith & Goodman) on the main NMR level, "
                 f"leaving out {len(out['excluded'])} row(s) next to the heavy atom: " +
                 (", ".join(out["excluded"]) or "none"))
+    data_of, ref_of = {}, {}
+    for b, st in enumerate(sets):
+        for m in st:
+            data_of[m.name], ref_of[m.name] = per_set[b][1], st[0]
+    counts = {m.name: count(data_of[m.name]) for m in mols}
+    nuc_n = counts[mols[0].name]
+    out["n"] = nuc_n
+    if len({tuple(sorted(c.items())) for c in counts.values()}) > 1:
+        out["unequal"] = {m.fname: counts[m.name] for m in mols}
+        log("  warning: the candidates are compared on different numbers of signals " +
+            "; ".join(f"{m.fname} {counts[m.name]['C']} C / {counts[m.name]['H']} H" for m in mols) +
+            ". DP4 is only fair when every candidate uses the same measured signals.")
     logp = {k: np.zeros(len(mols)) for k in ("H_uns", "H_sca", "C_uns", "C_sca")}
     for k, m in enumerate(mols):
         cand = {"name": m.fname, "points": {"H": [], "C": []}, "mae": {}, "cmae": {}, "signals": [],
                 "nconf": len(results[m.name].get("confs") or [])}
         for nuc in ("H", "C"):
-            sub = [(r, e) for r, e in data if r["nucleus"] == nuc]
+            sub = [(r, e) for r, e in data_of[m.name] if r["nucleus"] == nuc]
             if not sub:
                 continue
             if use_dp4:
@@ -4421,7 +5243,7 @@ def dp4plus_rank(cfg, mols: list, results: dict, tms_dp4: dict, exp: dict, sheet
             cand["points"][nuc] = list(zip(expv.tolist(), calc.tolist()))
             for (r, e), cv, eu, es in zip(sub, calc, uns, sca):
                 if use_dp4:
-                    hyb = "sp2" if hybrid_label(mols[0].mol, r["atoms"][0]) == "sp2" else "sp3"
+                    hyb = "sp2" if hybrid_label(ref_of[m.name].mol, r["atoms"][0]) == "sp2" else "sp3"
                     lu, ls = _t_logsf(eu, prm[f"{nuc}{hyb}"]), _t_logsf(es, prm[f"{nuc}sca"])
                     logp[f"{nuc}_uns"][k] += lu
                 else:
@@ -4602,6 +5424,8 @@ def _method_page(fig, rk, mols, header):
 
 def _sig_name(sig) -> str:
     """'3H on C 4' -> 'H on C 4', 'C 3' -> 'C 3' (13C)."""
+    if sig["label"].endswith(" ppm"):
+        return ("13C " if sig["nuc"] == "C" else "1H ") + sig["label"]
     return re.sub(r"^\d+H on ", "H on ", sig["label"]) + (" (13C)" if sig["nuc"] == "C" else "")
 
 
@@ -4629,6 +5453,13 @@ def _why_page(fig, rk, names, best, p, header, col):
              "signals are predicted equally well by both and barely move the odds; a few decide the result.")
     fig.text(0.06, 0.885, textwrap.fill(intro, 100), fontsize=9.5, va="top", color="#222222", linespacing=1.35)
     sb, sr = cb["signals"], cr_["signals"]
+    same = len(sb) == len(sr) and all(x["label"] == y["label"] for x, y in zip(sb, sr))
+    if not same:      # different skeletons: pair the two candidates' signals by the measured shift they share
+        key_ = lambda x: (x["nuc"], -x["exp"])
+        sb, sr = sorted(sb, key=key_), sorted(sr, key=key_)
+        n_ = min(len(sb), len(sr))
+        sb, sr = sb[:n_], sr[:n_]
+        sb = [dict(x, label=f"{x['exp']:.2f} ppm", nuc=x["nuc"]) for x in sb]
     diff = np.array([a["lp"] - b["lp"] for a, b in zip(sb, sr)]) / np.log(10)     # log10 odds per signal
     idx = list(np.argsort(-np.abs(diff))[:12])[::-1]
     ax = fig.add_axes([0.30, 0.40, 0.62, 0.34])
@@ -4895,11 +5726,6 @@ def dp4plus_and_report(cfg, results: dict, mols: dict, refs: dict) -> None:
     for n, m in mols.items():
         if n in results:
             groups.setdefault(m.solvent, []).append(m)
-    for solv in list(groups):
-        for m in map_to_reference(groups[solv]):
-            log(f"  {m.name} has different bonding from {groups[solv][0].name}: it is left out of the experimental "
-                f"sheet and the ranking for {solv or 'gas phase'} (one sheet needs the same skeleton)")
-            groups[solv].remove(m)
     try:
         path = write_exp_sheet(cfg, groups, results)
     except ImportError:
