@@ -142,4 +142,13 @@ Before a run starts, the window checks the working folder for ORCA output of the
    measured plots and, if ticked, a technical appendix with references.
 
 The DP4+ statistics are the published ones for this level (Grimblat, Zanardi & Sarotti, J. Org. Chem. 2015),
-taken from the DP4+App parameter bank (MIT licence). Molecules with elements heavier than Br are skipped.
+taken from the DP4+App parameter bank (MIT licence).
+
+- **1H only:** set "Rank with" on tab 6 to "1H only (ignore 13C)" (in the .py: `DP4PLUS["nuclei"] = "H"`).
+  The 13C column is then ignored even if filled in. "13C only" works the same way.
+- **Iodine and other elements heavier than Br:** DP4+ has no statistics for them, so the extra DP4+ NMR job is
+  skipped. The ranking then uses DP4 (Smith & Goodman 2010) on the main NMR level, which needs a heavy-atom preset
+  (`heavy-ecp` or `heavy-x2c`). Rows next to the heavy atom (the carbon bonded to it and that carbon's protons)
+  are left out, because a scalar calculation misses their spin-orbit (HALA) shift. They are marked
+  "not used in ranking" in the Excel sheet and listed in the appendix. `HEAVY_ATOMS["exclude_from_stats"]` sets
+  which flags are left out (default alpha).

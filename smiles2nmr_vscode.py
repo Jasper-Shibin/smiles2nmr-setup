@@ -265,6 +265,7 @@ PDF_REPORT = True
 DP4PLUS = {
     "enabled": True,
     "nmr_level": "mPW1PW / 6-31+G(d,p)",   # must stay one of the DP4+ levels; this is the recommended one
+    "nuclei": "H+C",            # which shifts rank the candidates: "H+C", "H" (1H only, 13C ignored) or "C"
 }
 EXPERIMENTAL_XLSX = r""        # "" = WORKING_DIR\experimental_input.xlsx
 CLIENT_REPORT = {
@@ -3870,6 +3871,34 @@ def _dp4_applies(m) -> bool:
     return all(z(s) <= _DP4_MAX_Z for s in m.syms)
 
 
+def _rank_nuclei(cfg) -> set:
+    v = str((cfg.get("dp4plus") or {}).get("nuclei") or "H+C").upper().replace("1H", "H").replace("13C", "C")
+    out = {n for n in ("H", "C") if n in v}
+    return out or {"H", "C"}
+
+
+def _beyond_dp4(mols) -> list:
+    """Elements heavier than Br in any candidate (outside the DP4+ parameterisation)."""
+    return sorted({s for m in mols for s in m.syms if z(s) > _DP4_MAX_Z}, key=z)
+
+
+def hala_row_keys(cfg, mols, rows) -> set:
+    """Keys of sheet rows next to a heavy atom (HALA flag in heavy_atoms["exclude_from_stats"], default alpha)
+    in any candidate. C rows: the carbon itself. H rows: the carbon that carries the H. These shifts miss the
+    spin-orbit (SO-HALA) term in a scalar calculation, so they are left out of the DP4 sum for such molecules."""
+    excl = set(cfg["heavy_atoms"].get("exclude_from_stats") or ["alpha"])
+    ref = mols[0]
+    out = set()
+    for r in rows:
+        if r["nucleus"] == "C":
+            carbons = r["atoms"]
+        else:
+            carbons = [nb.GetIdx() for h in r["atoms"] for nb in ref.mol.GetAtomWithIdx(h).GetNeighbors()]
+        if any(m.hala.get(c) in excl for m in mols for c in carbons):
+            out.add(r["key"])
+    return out
+
+
 def _mol_dp4plus(self):
     """Stage 8: NMR at the DP4+ level on every kept conformer (same geometries, same weights)."""
     if not _dp4_applies(self):
@@ -4004,6 +4033,8 @@ def write_exp_sheet(cfg, groups: dict, results: dict) -> Path:
     for solv, mols in groups.items():
         sh = wb.create_sheet(_sheet_title(solv))
         rows = exp_rows(mols)
+        heavy = _beyond_dp4(mols)
+        skip = hala_row_keys(cfg, mols, rows) if heavy else set()
         cols = ["Row key", "Nucleus", "Position", "Experimental shift (ppm)"] + \
                [f"Calc. {m.fname} (ppm)" for m in mols] + ["Atoms"]
         for c, t in enumerate(cols, 1):
@@ -4014,7 +4045,8 @@ def write_exp_sheet(cfg, groups: dict, results: dict) -> Path:
         for r, row in enumerate(rows, 2):
             sh.cell(row=r, column=1, value=row["key"]).font = Font(color="999999")
             sh.cell(row=r, column=2, value="13C" if row["nucleus"] == "C" else "1H")
-            sh.cell(row=r, column=3, value=row["label"])
+            sh.cell(row=r, column=3, value=row["label"] + (f"  [next to {'/'.join(heavy)}: not used in ranking]"
+                                                           if row["key"] in skip else ""))
             e = sh.cell(row=r, column=4, value=old.get((sh.title, row["key"])))
             e.fill = yellow
             e.number_format = "0.00"
@@ -4026,7 +4058,7 @@ def write_exp_sheet(cfg, groups: dict, results: dict) -> Path:
                 c.font = Font(color="777777")
                 c.number_format = "0.00"
             sh.cell(row=r, column=5 + len(mols), value=" ".join(map(str, row["atoms"]))).font = Font(color="999999")
-        for c, wdt in enumerate([12, 8, 22, 16] + [16] * len(mols) + [14], 1):
+        for c, wdt in enumerate([12, 8, 44 if skip else 22, 16] + [16] * len(mols) + [14], 1):
             sh.column_dimensions[chr(64 + c)].width = wdt
         sh.row_dimensions[1].height = 32
         sh.freeze_panes = "D2"
@@ -4111,6 +4143,8 @@ def dp4plus_rank(cfg, mols: list, results: dict, tms_dp4: dict, exp: dict, sheet
             data.append((dict(sib, part=1), lo_e))
             continue
         data.append((r, v))
+    use_nuc = _rank_nuclei(cfg)
+    data = [(r, e) for r, e in data if r["nucleus"] in use_nuc]
     nuc_n = {n: sum(1 for r, _ in data if r["nucleus"] == n) for n in ("H", "C")}
     out = {"key": key, "params": prm is not None, "n": nuc_n, "cands": [], "method": "DP4+"}
     sig_dp4 = {m.name: m.sigma_dp4() if _dp4_applies(m) else None for m in mols}
@@ -4118,6 +4152,19 @@ def dp4plus_rank(cfg, mols: list, results: dict, tms_dp4: dict, exp: dict, sheet
         all(tms_dp4.get(n) for n in ("H", "C") if nuc_n[n])
     if not use_dp4:
         out["method"] = "DP4 (fallback)"
+        heavy = _beyond_dp4(mols)
+        if heavy:
+            skip = hala_row_keys(cfg, mols, rows)
+            dropped = [r["label"] for r, _ in data if r["key"] in skip]
+            data = [(r, e) for r, e in data if r["key"] not in skip]
+            nuc_n = {n: sum(1 for r, _ in data if r["nucleus"] == n) for n in ("H", "C")}
+            out["n"] = nuc_n
+            out["method"] = "DP4"
+            out["heavy"] = heavy
+            out["excluded"] = sorted(set(dropped))
+            log(f"  {'/'.join(heavy)} is outside DP4+: ranking with DP4 (Smith & Goodman) on the main NMR level, "
+                f"leaving out {len(out['excluded'])} row(s) next to the heavy atom: " +
+                (", ".join(out["excluded"]) or "none"))
     logp = {k: np.zeros(len(mols)) for k in ("H_uns", "H_sca", "C_uns", "C_sca")}
     for k, m in enumerate(mols):
         cand = {"name": m.fname, "points": {"H": [], "C": []}, "mae": {}, "cmae": {}}
@@ -4242,9 +4289,12 @@ def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
         if who:
             fig.text(0.94, 0.931, who, color="#E6DDF5", fontsize=9, ha="right", va="center")
 
-    def footer(fig, page):
-        fig.text(0.06, 0.02, "Computed with smiles2nmr + ORCA 6. Ranking method: DP4+ (Grimblat, Zanardi & Sarotti, "
-                 "J. Org. Chem. 2015).", fontsize=7, color="#777777")
+    def footer(fig, page, rk=None):
+        meth = (rk or {}).get("method", "DP4+")
+        cite = "Grimblat, Zanardi & Sarotti, J. Org. Chem. 2015" if meth == "DP4+" else \
+            "Smith & Goodman, J. Am. Chem. Soc. 2010"
+        fig.text(0.06, 0.02, f"Computed with smiles2nmr + ORCA 6. Ranking method: {meth} ({cite}).",
+                 fontsize=7, color="#777777")
         fig.text(0.94, 0.02, f"page {page}", fontsize=7, color="#777777", ha="right")
 
     page = 0
@@ -4310,9 +4360,9 @@ def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
             fig.text(0.06, 0.225, msg, fontsize=10.5, va="top", wrap=True)
             fig.text(0.06, 0.13, "How the probability is obtained", fontsize=11, weight="bold", color=_BRAND)
             fig.text(0.06, 0.11, "For each candidate we predicted its NMR spectrum from first principles and compared "
-                     "it, signal by signal,\nwith your measured spectrum. DP4+ turns the size of the differences into "
+                     "it, signal by signal,\nwith your measured spectrum. " + rk["method"].split(" ")[0] + " turns the size of the differences into "
                      "a probability for each candidate.", fontsize=9.5, va="top", color="#333333")
-            footer(fig, page)
+            footer(fig, page, rk)
             pdf.savefig(fig)
             plt.close(fig)
             # ---------------- page 2: the evidence
@@ -4326,7 +4376,9 @@ def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
                 allv = [v for c in rk["cands"] for pt in c["points"][nuc] for v in pt]
                 if not allv:
                     ax.axis("off")
-                    ax.text(0.5, 0.5, f"no {title.lower()} entered", ha="center")
+                    off = nuc not in _rank_nuclei(cfg)
+                    ax.text(0.5, 0.5, f"{title} not used for this ranking" if off else f"no {title.lower()} entered",
+                            ha="center", color="#777777")
                     continue
                 lo, hi = min(allv), max(allv)
                 pad = (hi - lo) * 0.05 + 0.1
@@ -4361,7 +4413,7 @@ def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
                      "shape's NMR spectrum\nwith quantum chemistry, in the same solvent as your sample;  (3) averaged "
                      "them by how common each shape is,\nand compared the result with your spectrum.",
                      fontsize=8.5, va="top", color="#555555")
-            footer(fig, page)
+            footer(fig, page, rk)
             pdf.savefig(fig)
             plt.close(fig)
             # ---------------- page 3: technical appendix (optional)
@@ -4372,13 +4424,23 @@ def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
             header(fig, "Technical appendix (for specialists)")
             m0 = mols[0].cfg
             lv = (m0.get("dp4plus") or {}).get("nmr_level", "")
-            lines = [f"Ranking method: {rk['method']}" + ("" if rk["method"] == "DP4+" else
-                                                          "  (DP4+ level not available - see log)"),
-                     "", "Probabilities (%)"]
+            plus = rk["method"] == "DP4+"
+            heavy = "/".join(rk.get("heavy") or [])
+            lines = [f"Ranking method: {rk['method']}" + ("" if plus else
+                     f"  ({heavy} is outside the DP4+ parameterisation)" if heavy else
+                     "  (DP4+ level not available - see log)"), ""]
+            if _rank_nuclei(cfg) != {"H", "C"}:
+                lines += ["Nuclei used: " + ("1H only (13C ignored by choice)" if _rank_nuclei(cfg) == {"H"} else
+                                             "13C only (1H ignored by choice)"), ""]
+            if rk.get("excluded"):
+                lines += [f"Left out (next to {heavy}; scalar NMR misses the spin-orbit HALA shift):",
+                          "  " + ", ".join(rk["excluded"]), ""]
+            lines.append("Probabilities (%)")
             keys = [k for k in ("H unscaled", "H scaled", "H", "C unscaled", "C scaled", "C", "all") if k in rk["probs"]]
             lines.append(f"{'':<20s}" + "".join(f"{nm[:12]:>13s}" for nm in names))
             for k in keys:
-                lines.append(f"{('DP4+ ' + k if k != 'all' else 'DP4+ all data'):<20s}" +
+                tag = "DP4+" if plus else "DP4"
+                lines.append(f"{(tag + ' ' + k if k != 'all' else tag + ' all data'):<20s}" +
                              "".join(f"{v:13.1f}" for v in rk["probs"][k]))
             lines += ["", "Errors vs experiment (ppm): MAE = unscaled, CMAE = after linear scaling"]
             for c in rk["cands"]:
@@ -4390,21 +4452,23 @@ def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
                       f"{m0['opt']['window']} kcal/mol (Gibbs) after DFT",
                       f"  Geometries   : {m0['opt']['method']} {m0['opt']['basis']} + frequencies, "
                       f"{m0.get('solvation', 'cpcm').upper()}({solv})",
-                      f"  NMR (ranking): GIAO {lv}, CPCM({solv}); TMS computed at the same level",
+                      (f"  NMR (ranking): GIAO {lv}, CPCM({solv}); TMS computed at the same level" if plus else
+                       f"  NMR (ranking): GIAO {m0['nmr']['method']} / {m0['nmr']['basis']} (main level)"),
                       f"  NMR (labels) : GIAO {m0['nmr']['method']} / {m0['nmr']['basis']}",
                       f"  Averaging    : Boltzmann at {m0['temperature']} K; diastereotopic CH2 protons assigned "
                       "interchangeably",
                       f"  Software     : ORCA 6, RDKit, smiles2nmr",
                       "", "Key decisions and references",
-                      "  DP4+ statistics and the mPW1PW91/6-31+G(d,p) level: [1]; parameters from DP4+App [2];",
+                      ("  DP4+ statistics and the mPW1PW91/6-31+G(d,p) level: [1]; parameters from DP4+App [2];"
+                       if plus else "  DP4 statistics (scaled errors, Student t): [1]; DP4+ and its limits: [2];"),
                       "  good practice (exchangeable H excluded, interchangeable CH2 H): [3]",
                       "  Conformer search: [4]; geometry level r2SCAN-3c: [5]; ORCA: [6]; solvation CPCM: [7];",
                       "  shielding basis pcSseg-n: [8]; computational NMR review: [9]", ""]
-            for k, ref in enumerate(("dp4plus", "dp4app", "review", "goat", "r2scan3c", "orca", "cpcm", "pcsseg",
+            for k, ref in enumerate(("dp4plus" if plus else "dp4", "dp4app" if plus else "dp4plus", "review", "goat", "r2scan3c", "orca", "cpcm", "pcsseg",
                                      "tantillo"), 1):
                 lines.append(f"  [{k}] {REFERENCES[ref]}")
             fig.text(0.06, 0.88, "\n".join(lines), family="monospace", fontsize=7.6, va="top")
-            footer(fig, page)
+            footer(fig, page, rk)
             pdf.savefig(fig)
             plt.close(fig)
         info = pdf.infodict()
