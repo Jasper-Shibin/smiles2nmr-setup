@@ -275,6 +275,7 @@ CLIENT_REPORT = {
     "prepared_by": "",          # e.g. "Shibin Jasper, Christ University"
     "client": "",               # e.g. "for: ACME Pharma"
     "technical_appendix": True, # page with the DP4+ numbers, methods and references (False = 2 pages only)
+    "method_pages": True,       # 2 pages: each step, why it is done, its reference, and why the winner wins
 }
 
 # =================================================================================================
@@ -3844,6 +3845,11 @@ REFERENCES = {
     "orca": "Neese, F. Software Update: The ORCA Program System - Version 6.0. WIREs Comput. Mol. Sci. 2025.",
     "cpcm": "Barone, V.; Cossi, M. J. Phys. Chem. A 1998, 102, 1995.",
     "tantillo": "Lodewyk, M. W.; Siebert, M. R.; Tantillo, D. J. Chem. Rev. 2012, 112, 1839.",
+    "etkdg": "Riniker, S.; Landrum, G. A. J. Chem. Inf. Model. 2015, 55, 2562.",
+    "mmff": "Halgren, T. A. J. Comput. Chem. 1996, 17, 490.",
+    "gfn2": "Bannwarth, C.; Ehlert, S.; Grimme, S. J. Chem. Theory Comput. 2019, 15, 1652.",
+    "giao": "Wolinski, K.; Hinton, J. F.; Pulay, P. J. Am. Chem. Soc. 1990, 112, 8251.",
+    "hala": "Vicha, J.; Novotny, J.; Komorovsky, S.; Straka, M.; Kaupp, M.; Marek, R. Chem. Rev. 2020, 120, 7065.",
 }
 
 
@@ -4167,7 +4173,8 @@ def dp4plus_rank(cfg, mols: list, results: dict, tms_dp4: dict, exp: dict, sheet
                 (", ".join(out["excluded"]) or "none"))
     logp = {k: np.zeros(len(mols)) for k in ("H_uns", "H_sca", "C_uns", "C_sca")}
     for k, m in enumerate(mols):
-        cand = {"name": m.fname, "points": {"H": [], "C": []}, "mae": {}, "cmae": {}}
+        cand = {"name": m.fname, "points": {"H": [], "C": []}, "mae": {}, "cmae": {}, "signals": [],
+                "nconf": len(results[m.name].get("confs") or [])}
         for nuc in ("H", "C"):
             sub = [(r, e) for r, e in data if r["nucleus"] == nuc]
             if not sub:
@@ -4197,14 +4204,19 @@ def dp4plus_rank(cfg, mols: list, results: dict, tms_dp4: dict, exp: dict, sheet
             cand["mae"][nuc] = float(np.mean(np.abs(uns)))
             cand["cmae"][nuc] = float(np.mean(np.abs(sca)))
             cand["points"][nuc] = list(zip(expv.tolist(), calc.tolist()))
-            if use_dp4:
-                for (r, _), eu, es in zip(sub, uns, sca):
+            for (r, e), cv, eu, es in zip(sub, calc, uns, sca):
+                if use_dp4:
                     hyb = "sp2" if hybrid_label(m.mol, r["atoms"][0]) == "sp2" else "sp3"
-                    logp[f"{nuc}_uns"][k] += _t_logsf(eu, prm[f"{nuc}{hyb}"])
-                    logp[f"{nuc}_sca"][k] += _t_logsf(es, prm[f"{nuc}sca"])
-            else:
-                sd, nu = DP4[nuc]
-                logp[f"{nuc}_sca"][k] += sum(_t_logsf(x, (nu, 0.0, sd)) for x in sca)
+                    lu, ls = _t_logsf(eu, prm[f"{nuc}{hyb}"]), _t_logsf(es, prm[f"{nuc}sca"])
+                    logp[f"{nuc}_uns"][k] += lu
+                else:
+                    sd, nu = DP4[nuc]
+                    lu, ls = 0.0, _t_logsf(es, (nu, 0.0, sd))
+                logp[f"{nuc}_sca"][k] += ls
+                cand["signals"].append({"label": r["label"] + ("" if r["nparts"] == 1 or "(" in r["label"]
+                                                               else " (a)" if r["part"] == 0 else " (b)"),
+                                        "nuc": nuc, "exp": float(e), "calc": float(cv), "err": float(eu),
+                                        "serr": float(es), "lp": float(lu + ls)})
         out["cands"].append(cand)
 
     def norm(lp):
@@ -4265,6 +4277,174 @@ def _mol_png(m, highlight=False, size=(520, 400)):
     rdMolDraw2D.PrepareAndDrawMolecule(d, mol2d)
     d.FinishDrawing()
     return Image.open(BytesIO(d.GetDrawingText()))
+
+
+def _cite(refs: list, key: str) -> str:
+    if key not in refs:
+        refs.append(key)
+    return f"[{refs.index(key) + 1}]"
+
+
+def _flow_text(fig, blocks, y=0.885, x=0.06, width=100, size=9.0, gap=0.012):
+    """blocks: list of (kind, text) with kind 'h' (heading) or 'p' (paragraph). Returns the y it ended at."""
+    import textwrap
+    line = size / 72 / 11.69 * 1.45
+    for kind, text in blocks:
+        if kind == "h":
+            y -= gap
+            fig.text(x, y, text, fontsize=11.5, weight="bold", color=_BRAND, va="top")
+            y -= line * 1.5
+        else:
+            body = "\n".join(textwrap.fill(par, width) for par in text.split("\n"))
+            fig.text(x, y, body, fontsize=size, va="top", color="#222222", linespacing=1.35)
+            y -= line * (body.count("\n") + 1) + gap * 0.5
+    return y
+
+
+def _method_page(fig, rk, mols, header):
+    """Plain-language page: each step of the protocol, why it is done, and its literature reference."""
+    m0 = mols[0].cfg
+    plus = rk["method"] == "DP4+"
+    solv = rk["group"] or "the gas phase"
+    refs = []
+    intro_cite = _cite(refs, "tantillo") + _cite(refs, "review")
+    c = m0["conformers"]
+    nconf = ", ".join(f"{x['name']} {x['nconf']}" for x in rk["cands"] if x.get("nconf"))
+    if c["method"] == "goat":
+        how = (f"ORCA's GOAT global optimiser explored the shapes with the fast semi-empirical GFN2-xTB method "
+               f"{_cite(refs, 'goat')}{_cite(refs, 'gfn2')}.")
+    else:
+        how = (f"RDKit generated many starting shapes with the ETKDG method {_cite(refs, 'etkdg')} and relaxed them "
+               f"with the MMFF94 force field {_cite(refs, 'mmff')}.")
+    o = m0["opt"]
+    blocks = [
+        ("p", "The ranking rests on four steps. Each one is a standard part of computational NMR structure "
+              f"assignment {intro_cite}. Numbers in brackets refer to the list "
+              "at the bottom of the page."),
+        ("h", "1.  Conformational search: which shapes can each candidate take?"),
+        ("p", "Why: a flexible molecule is not one rigid shape. It is a mixture of conformers that interconvert "
+              "quickly, and the measured spectrum is their population-weighted average. Missing an important "
+              "conformer is one of the most common reasons a calculated spectrum disagrees with experiment "
+              f"{_cite(refs, 'tantillo')}.\nHow: {how} The lowest {c['max_conformers']} shapes went on to the "
+              "next step." + (f" Conformers kept for NMR: {nconf}." if nconf else "")),
+        ("h", "2.  Geometry optimisation: refining each shape with quantum chemistry"),
+        ("p", "Why: chemical shifts are very sensitive to bond lengths and angles, so each shape is refined "
+              "with density functional theory (DFT). A frequency calculation confirms that every structure is a "
+              "true energy minimum and gives its free energy (G), which sets how common the shape is. Duplicates "
+              f"are removed, and shapes more than {o['window']} kcal/mol above the most stable one are dropped, "
+              "because they contribute almost nothing at room temperature.\n"
+              f"How: {o['method']} {o['basis'] or ''}".rstrip() +
+              (f" {_cite(refs, 'r2scan3c')}" if "r2scan" in o["method"].lower() else "") +
+              f" with frequencies, solvent {solv} modelled as a continuum {_cite(refs, 'cpcm')}, "
+              f"in ORCA 6 {_cite(refs, 'orca')}."),
+    ]
+    n = m0["nmr"]
+    nmr_how = (f"How: GIAO shielding calculations {_cite(refs, 'giao')} at {n['method']} / {n['basis']}"
+               + (f" {_cite(refs, 'pcsseg')}" if "pcsseg" in (n["basis"] or "").lower() else "")
+               + f" in {solv}. Shieldings are converted to shifts with TMS computed at the same level "
+                 f"(delta = sigma(TMS) - sigma), then Boltzmann-averaged at {m0['temperature']:.0f} K over the "
+                 "kept conformers. Methyl protons are averaged; the two protons of a CH2 group are kept separate "
+                 "where they are not equivalent.")
+    if plus:
+        nmr_how += (f" For the ranking, the shifts were recomputed at the level DP4+ was calibrated for, "
+                    f"PCM/mPW1PW91/6-31+G(d,p) {_cite(refs, 'dp4plus')}, so that its error statistics apply.")
+    blocks += [
+        ("h", "3.  NMR calculation: predicting the spectrum of each candidate"),
+        ("p", "Why: the predicted spectrum of each candidate is what gets compared with the measured one. "
+              "Calculating every conformer and averaging them reproduces what the spectrometer sees.\n" + nmr_how),
+    ]
+    if rk.get("excluded"):
+        heavy = "/".join(rk.get("heavy") or [])
+        blocks.append(("p", f"Atoms bonded to {heavy} were left out of the comparison: the heavy atom shifts its "
+                            "neighbours through spin-orbit coupling, which this type of calculation does not "
+                            f"include {_cite(refs, 'hala')}."))
+    if plus:
+        stat = (f"DP4+ {_cite(refs, 'dp4plus')} compares every signal twice: the raw error, and the error after "
+                "a straight-line correction that removes systematic offsets. sp2 and sp3 atoms get their own error "
+                "curves. The curves are Student t distributions fitted to the errors seen for many known "
+                f"structures at the same level of theory {_cite(refs, 'dp4app')}.")
+    else:
+        stat = (f"DP4 {_cite(refs, 'dp4')} compares each signal after a straight-line correction that removes "
+                "systematic offsets. It uses Student t error curves fitted to many known structures. "
+                f"DP4+ {_cite(refs, 'dp4plus')} could not be used"
+                + (f" because {'/'.join(rk['heavy'])} is outside its calibration." if rk.get("heavy") else "."))
+    blocks += [
+        ("h", f"4.  {rk['method'].split(' ')[0]} statistics: turning errors into a probability"),
+        ("p", "Why: a smaller average error suggests a better fit, but it cannot say how confident to be. "
+              "The probability method asks, for each candidate, how likely its errors would be if it were the "
+              "correct structure, using error curves measured on structures that are known.\n"
+              f"How: {stat} The likelihoods of all signals are multiplied for each candidate. Every candidate "
+              "starts with an equal chance, and Bayes' theorem turns the products into probabilities that sum "
+              "to 100 %. One badly predicted signal therefore costs a candidate much more than many small errors."),
+    ]
+    header(fig, "How the result was obtained: method and references")
+    y = _flow_text(fig, blocks)
+    import textwrap
+    reflines = [textwrap.fill(f"[{k}] {REFERENCES[r]}", 118, subsequent_indent="     ") for k, r in enumerate(refs, 1)]
+    fig.text(0.06, max(0.06, y - 0.02), "References\n" + "\n".join(reflines), fontsize=7.2, va="top",
+             color="#444444", linespacing=1.3)
+
+
+def _sig_name(sig) -> str:
+    """'3H on C 4' -> 'H on C 4', 'C 3' -> 'C 3' (13C)."""
+    return re.sub(r"^\d+H on ", "H on ", sig["label"]) + (" (13C)" if sig["nuc"] == "C" else "")
+
+
+def _why_page(fig, rk, names, best, p, header, col):
+    """Why the statistics favour the winner: per-signal evidence against the runner-up."""
+    import textwrap
+    header(fig, f"Why the statistics favour {names[best]}")
+    if len(names) < 2:
+        return
+    order = np.argsort(p)[::-1]
+    run = int(order[1])
+    cb, cr_ = rk["cands"][best], rk["cands"][run]
+    errs = lambda c, nuc: c["mae"].get(nuc)
+    parts = []
+    for nuc, nm in (("C", "carbon"), ("H", "proton")):
+        if nuc in cb["mae"]:
+            parts.append(f"{nm} average error {cb['mae'][nuc]:.2f} ppm for {names[best]} against "
+                         f"{cr_['mae'][nuc]:.2f} ppm for {names[run]} (after correction {cb['cmae'][nuc]:.2f} "
+                         f"against {cr_['cmae'][nuc]:.2f})")
+    n_sig = len(cb["signals"])
+    intro = (f"{names[best]} receives {p[best]:.1f} % and {names[run]} {p[run]:.1f} %, from {n_sig} measured signals. "
+             + (("; ".join(parts))[:1].upper() + ("; ".join(parts))[1:] + ". " if parts else "") +
+             "Each signal multiplies the odds between two candidates by how much better one predicts it. The chart "
+             "shows, signal by signal, the factor by which it favours one of the two leading candidates. Most "
+             "signals are predicted equally well by both and barely move the odds; a few decide the result.")
+    fig.text(0.06, 0.885, textwrap.fill(intro, 100), fontsize=9.5, va="top", color="#222222", linespacing=1.35)
+    sb, sr = cb["signals"], cr_["signals"]
+    diff = np.array([a["lp"] - b["lp"] for a, b in zip(sb, sr)]) / np.log(10)     # log10 odds per signal
+    idx = list(np.argsort(-np.abs(diff))[:12])[::-1]
+    ax = fig.add_axes([0.30, 0.40, 0.62, 0.34])
+    vals = [diff[i] for i in idx]
+    ax.barh(range(len(idx)), vals, color=[col[best] if v > 0 else col[run] for v in vals], height=0.65)
+    ax.set_yticks(range(len(idx)))
+    ax.set_yticklabels([_sig_name(sb[i]) for i in idx], fontsize=8)
+    ax.axvline(0, color="#333333", lw=0.8)
+    lim = max(1.0, max(abs(v) for v in vals) * 1.15) if vals else 1.0
+    ax.set_xlim(-lim, lim)
+    ticks = [t for t in (-3, -2, -1, 0, 1, 2, 3) if abs(t) <= lim]
+    ax.set_xticks(ticks)
+    ax.set_xticklabels([("1" if t == 0 else f"{10 ** abs(t):g}x") for t in ticks], fontsize=8)
+    ax.set_xlabel(f"<- favours {names[run]}        odds factor        favours {names[best]} ->", fontsize=8.5)
+    for s_ in ("top", "right"):
+        ax.spines[s_].set_visible(False)
+    ax.set_title("Signals that move the odds most", fontsize=10.5, color=_BRAND, loc="left", weight="bold")
+    rows = [f"{'Signal':<26}{'measured':>9}{names[best][:12]:>14}{'error':>7}{names[run][:12]:>14}{'error':>7}"]
+    for i in list(np.argsort(-np.abs(diff))[:8]):
+        a, b = sb[i], sr[i]
+        rows.append(f"{_sig_name(a)[:25]:<26}{a['exp']:9.2f}"
+                    f"{a['calc']:14.2f}{a['err']:+7.2f}{b['calc']:14.2f}{b['err']:+7.2f}")
+    fig.text(0.06, 0.345, "Largest differences (ppm)", fontsize=10.5, weight="bold", color=_BRAND, va="top")
+    fig.text(0.06, 0.32, "\n".join(rows), family="monospace", fontsize=8, va="top", color="#222222")
+    total = float(diff.sum())
+    fig.text(0.06, 0.12, textwrap.fill(
+        f"Taken together, the signals favour {names[best] if total >= 0 else names[run]} by a factor of about "
+        (f"{10 ** abs(total):,.0f}" if abs(total) < 3 else f"10^{abs(total):.0f}") +
+        " over the other. That combined factor, shared out over all candidates, gives the percentages on page 1. "
+        "Errors are calculated minus measured; a 1H error under 0.2 ppm and a 13C error under 2 ppm are typical "
+        "for a correct structure.", 100), fontsize=9, va="top", color="#333333", linespacing=1.35)
 
 
 def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
@@ -4416,6 +4596,19 @@ def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
             footer(fig, page, rk)
             pdf.savefig(fig)
             plt.close(fig)
+            # ---------------- method pages: each step, why, and its reference
+            if cr.get("method_pages", True):
+                page += 1
+                _method_page(fig := plt.figure(figsize=(8.27, 11.69)), rk, mols, header)
+                footer(fig, page, rk)
+                pdf.savefig(fig)
+                plt.close(fig)
+                page += 1
+                fig = plt.figure(figsize=(8.27, 11.69))
+                _why_page(fig, rk, names, best, p, header, col)
+                footer(fig, page, rk)
+                pdf.savefig(fig)
+                plt.close(fig)
             # ---------------- page 3: technical appendix (optional)
             if not cr.get("technical_appendix", True):
                 continue
