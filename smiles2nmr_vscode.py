@@ -14,6 +14,8 @@ What it does, for every candidate SMILES:
   7. Boltzmann averaging, equivalent-nuclei averaging (diastereotopic H kept separate, CH3 averaged)
   8. Results: structures labelled with shifts (PNG + SVG), shift and coupling tables, a text report,
      side-by-side picture of all candidates. Optional: comparison with experiment + DP4+ input file.
+  9. DP4+ ranking: an extra NMR job per conformer at the DP4+ level, an Excel sheet for your experimental shifts
+     (experimental_input.xlsx), then ACTION = "report" gives the probabilities and client_report.pdf.
 
 Rerunning is safe: every ORCA job that already ended with "ORCA TERMINATED NORMALLY" is reused, so
 after a crash or a reboot just press Run again.
@@ -21,11 +23,12 @@ after a crash or a reboot just press Run again.
 ------------------------------------------------------------------------------------------------
 ONE-TIME SETUP (in the VS Code terminal, with the same Python that VS Code uses):
 
-    pip install rdkit numpy pillow
+    pip install rdkit numpy pillow openpyxl matplotlib
 
   * rdkit   - SMILES, 3D structures, symmetry, drawings
   * numpy   - numbers
   * pillow  - the combined candidates_*.png picture
+  * openpyxl, matplotlib - the Excel sheet for experimental shifts, PDF reports and spectra pictures
   (that is all; no YAML, no command-line arguments)
 
 ORCA: set ORCA_PATH below to the full path of orca.exe. No MPI is needed: every ORCA job runs on one
@@ -52,6 +55,8 @@ WORKING_DIR = r"F:\ORCA\smiles2nmr_work"
 #   "parse"    - show what this script reads from one ORCA .out file (set PARSE_FILE). Do this once
 #                on a real NMR output and a real coupling output to check the parsers.
 #   "presets"  - list the level-of-theory presets
+#   "report"   - after you typed your experimental shifts into experimental_input.xlsx: DP4+ ranking and
+#                client_report.pdf from the finished jobs (no ORCA job is started)
 #   "selftest" - setup test: runs ethyl acetate through every step with your ORCA at a fast level and prints
 #                PASS / FAIL for each step (WORKING_DIR\_setup_test\setup_test_report.txt). 20-40 minutes.
 ACTION = "run"
@@ -245,6 +250,31 @@ PROPERTIES = {
 
 # One PDF with everything (WORKING_DIR\report.pdf): settings, tables, structures and all pictures.
 PDF_REPORT = True
+
+# ---- DP4+ ranking, Excel sheet for experimental shifts, client report ---------------------------
+# DP4+ (Grimblat, Zanardi, Sarotti, J. Org. Chem. 2015, 80, 12526) ranks the candidates against your measured
+# 1H/13C shifts. Its statistics were fitted at fixed levels of theory, so the ranking uses one extra NMR job per
+# kept conformer at the recommended DP4+ level, PCM/mPW1PW91/6-31+G(d,p), on the geometries you already have
+# (plus TMS at the same level). Your normal NMR level is still used for the labelled structures.
+#   1. Press Run: when the shifts are done, WORKING_DIR\experimental_input.xlsx is written. It has one row per
+#      carbon and per proton position, the calculated shifts of every candidate, and an empty yellow column.
+#   2. Type your experimental shifts into the yellow column (leave unknown ones empty), save, close Excel.
+#   3. Set ACTION = "report" and press Run: no ORCA job is started; you get the DP4+ ranking and
+#      WORKING_DIR\client_report.pdf (a short report for people without a computational background).
+# Values you typed are kept when the sheet is written again.
+DP4PLUS = {
+    "enabled": True,
+    "nmr_level": "mPW1PW / 6-31+G(d,p)",   # must stay one of the DP4+ levels; this is the recommended one
+}
+EXPERIMENTAL_XLSX = r""        # "" = WORKING_DIR\experimental_input.xlsx
+CLIENT_REPORT = {
+    "enabled": True,
+    "title": "Structure confirmation report",
+    "sample": "",               # e.g. "Compound 7, batch 2"
+    "prepared_by": "",          # e.g. "Shibin Jasper, Christ University"
+    "client": "",               # e.g. "for: ACME Pharma"
+    "technical_appendix": True, # page with the DP4+ numbers, methods and references (False = 2 pages only)
+}
 
 # =================================================================================================
 #  END OF USER SETTINGS - nothing below needs editing
@@ -501,6 +531,9 @@ def build_config() -> dict:
         "spectra": copy.deepcopy(globals().get("SPECTRA", {"enabled": False})),
         "levels": copy.deepcopy(globals().get("LEVELS", {"opt": [], "nmr": []})),
         "properties": copy.deepcopy(globals().get("PROPERTIES", {})),
+        "dp4plus": copy.deepcopy(globals().get("DP4PLUS", {"enabled": False})),
+        "client_report": copy.deepcopy(globals().get("CLIENT_REPORT", {"enabled": False})),
+        "experimental_xlsx": globals().get("EXPERIMENTAL_XLSX", ""),
     }
     if PRESET:
         if PRESET not in PRESETS:
@@ -3713,6 +3746,13 @@ def action_run(cfg) -> int:
         results[n] = report(m.cfg, m, tms)
         results[n]["level"] = m.level
     write_combined(cfg, results, mols)
+    try:
+        dp4plus_and_report(cfg, results, mols, refs)
+    except RuntimeError as e:
+        log(f"\nDP4+ / client report: {e}")
+    except Exception:
+        log("  (DP4+ ranking / client report failed:)")
+        traceback.print_exc()
     _step_reports(cfg, all_mols, refs, errors, results, tms_used, started)
     if globals().get("PDF_REPORT", False):
         try:
@@ -3775,6 +3815,660 @@ def action_presets() -> int:
     return 0
 
 
+# ================================================================================ DP4+ ranking + client report
+# DP4+ statistics (Student-t: n = degrees of freedom, m = mean error, s = scale) for mPW1PW91/6-31+G(d,p), taken
+# from the parameter bank of the DP4+App (Sarotti lab, MIT licence; Franco et al., J. Nat. Prod. 2023, 86, 2360),
+# which reproduces Grimblat, Zanardi, Sarotti, J. Org. Chem. 2015, 80, 12526. "sca" = scaled shifts.
+DP4PLUS_PARAMS = {
+    "mpw1pw/6-31+g(d,p)/pcm": {"Csp2": (5.36432, -0.920103, 1.74836), "Csp3": (6.26933, 2.90851, 1.60002),
+                               "Hsp2": (4.91104, 0.34745, 0.117602), "Hsp3": (3.65112, -0.017964, 0.111827),
+                               "Csca": (6.22741, 0.0, 1.55688), "Hsca": (3.89349, 0.0, 0.104352)},
+    "mpw1pw/6-31+g(d,p)/gas": {"Csp2": (6.55087, -2.18474, 2.1048), "Csp3": (6.03928, 2.43126, 1.605),
+                               "Hsp2": (5.84044, 0.238698, 0.148632), "Hsp3": (3.68368, -0.074785, 0.111827),
+                               "Csca": (6.11338, 0.0, 1.59781), "Hsca": (4.31843, 0.0, 0.121682)},
+}
+DIR_DP4 = "8_NMR_DP4plus"
+SHARED_DIRS.add(DIR_DP4)
+_REPORT_ONLY = threading.Event()      # ACTION = "report": never start ORCA
+_DP4_MAX_Z = 35                       # Pople 6-31+G(d,p) and the DP4+ fit: organic molecules up to Br
+
+REFERENCES = {
+    "dp4plus": "Grimblat, N.; Zanardi, M. M.; Sarotti, A. M. J. Org. Chem. 2015, 80, 12526. doi:10.1021/acs.joc.5b02396",
+    "dp4app": "DP4+App (Sarotti group): J. Nat. Prod. 2023, 86, 2360. doi:10.1021/acs.jnatprod.3c00566",
+    "review": "Marcarino, M. O.; Cicetti, S.; Zanardi, M. M.; Sarotti, A. M. Nat. Prod. Rep. 2022. doi:10.1039/D1NP00030F",
+    "dp4": "Smith, S. G.; Goodman, J. M. J. Am. Chem. Soc. 2010, 132, 12946. doi:10.1021/ja105035r",
+    "goat": "GOAT conformer search: ORCA 6.0 manual, section 6.4 (FAccTs, 2024).",
+    "r2scan3c": "Grimme, S.; Hansen, A.; Ehlert, S.; Mewes, J.-M. J. Chem. Phys. 2021, 154, 064103.",
+    "pcsseg": "Jensen, F. J. Chem. Theory Comput. 2015, 11, 132.",
+    "orca": "Neese, F. Software Update: The ORCA Program System - Version 6.0. WIREs Comput. Mol. Sci. 2025.",
+    "cpcm": "Barone, V.; Cossi, M. J. Phys. Chem. A 1998, 102, 1995.",
+    "tantillo": "Lodewyk, M. W.; Siebert, M. R.; Tantillo, D. J. Chem. Rev. 2012, 112, 1839.",
+}
+
+
+def dp4_level_cfg(cfg) -> dict:
+    c = copy.deepcopy(cfg)
+    meth, basis = split_level((cfg.get("dp4plus") or {}).get("nmr_level") or "mPW1PW / 6-31+G(d,p)")
+    c["nmr"].update(method=meth, basis=basis, aux=level_aux(basis), element_basis={}, element_ecp={},
+                    nuclei=["H", "C"], extra="")
+    c["solvation"] = "cpcm"
+    return c
+
+
+def dp4_params(cfg, solvent: str):
+    meth, basis = split_level((cfg.get("dp4plus") or {}).get("nmr_level") or "")
+    key = f"{meth.lower().replace('mpw1pw91', 'mpw1pw')}/{basis.lower().replace(' ', '')}/" + \
+          ("pcm" if solvent else "gas")
+    return DP4PLUS_PARAMS.get(key), key
+
+
+def _dp4_applies(m) -> bool:
+    if not (m.cfg.get("dp4plus") or {}).get("enabled"):
+        return False
+    if m.single:
+        return m.name.startswith("TMS-reference")
+    return all(z(s) <= _DP4_MAX_Z for s in m.syms)
+
+
+def _mol_dp4plus(self):
+    """Stage 8: NMR at the DP4+ level on every kept conformer (same geometries, same weights)."""
+    if not _dp4_applies(self):
+        if (self.cfg.get("dp4plus") or {}).get("enabled") and not self.single:
+            log(f"  {self.name}: DP4+ skipped (elements beyond Br are outside the DP4+ parameterisation)")
+        return
+    c = dp4_level_cfg(self.cfg)
+    jobs = []
+    for r in self._kept():
+        j = self.d(DIR_DP4, r["conf"])
+        inp = nmr_input(c, self.charge, self.mult, "geom.xyz", self.syms)
+        self._reuse_check(j, "nmr", inp)
+        if not terminated_normally(j / "nmr.out"):
+            (j / "geom.xyz").write_text((self.sroot / DIR_OPT / r["conf"] / "opt.xyz").read_text())
+            (j / "nmr.inp").write_text(inp)
+        jobs.append(j)
+    if not self._execute(jobs, "nmr"):
+        raise RuntimeError(f"{self.name}: all DP4+ NMR jobs failed")
+
+
+def _mol_sigma_dp4(self):
+    rows, w = self._weights(DIR_DP4, "nmr")
+    if not rows:
+        return None
+    sig = [parse_shieldings(self.sroot / DIR_DP4 / r["conf"] / "nmr.out", len(self.syms)) for r in rows]
+    return average_groups(np.einsum("c,ca->a", w, np.array(sig)), self.groups)
+
+
+Molecule.dp4plus = _mol_dp4plus
+Molecule.sigma_dp4 = _mol_sigma_dp4
+STAGES = STAGES + ("dp4plus",)
+_STAGE_LABEL.setdefault("dp4plus", "DP4+ NMR")
+
+_run_jobs_orig = run_jobs
+
+
+def run_jobs(cfg, jobs, name, owner=None):     # noqa: F811  (ACTION = "report" must never start ORCA)
+    if _REPORT_ONLY.is_set():
+        todo = [j for j in jobs if not terminated_normally(j / f"{name}.out")]
+        if todo:
+            raise RuntimeError(f"{len(todo)} {name} job(s) not finished yet (e.g. {todo[0]}). "
+                               f"Set ACTION = \"run\" and press Run first.")
+        return list(jobs)
+    return _run_jobs_orig(cfg, jobs, name, owner)
+
+
+# ---------------------------------------------------------------- experimental sheet
+def _sheet_title(solvent: str) -> str:
+    return re.sub(r"[\[\]:*?/\\]", "_", f"Shifts_{solvent or 'gas'}")[:31]
+
+
+def exp_rows(mols: list) -> list:
+    """Rows of the experimental sheet, common to all candidates of one group (same atom numbering).
+    C: one row per carbon, equivalent carbons (in every candidate) merged. H: one row per carbon carrying H;
+    two rows (a/b) where any candidate has diastereotopic H there. H on O/N/S (exchangeable) get no row."""
+    ref = mols[0]
+    n = len(ref.syms)
+
+    def same_everywhere(i, j):
+        return all(any(i in g and j in g for g in m.groups) for m in mols)
+
+    rows = []
+    done = set()
+    heavy = [i for i in range(n) if ref.syms[i] != "H"]
+    for i in heavy:
+        if ref.syms[i] != "C" or i in done:
+            continue
+        grp = [j for j in heavy if ref.syms[j] == "C" and j not in done and (j == i or same_everywhere(i, j))]
+        done.update(grp)
+        rows.append({"key": "C" + ",".join(map(str, grp)), "nucleus": "C", "atoms": grp, "part": 0, "nparts": 1,
+                     "label": "C " + ", ".join(map(str, grp))})
+    done = set()
+    for i in heavy:
+        if ref.syms[i] != "C" or i in done:
+            continue
+        hs_of = lambda a: [x.GetIdx() for x in ref.mol.GetAtomWithIdx(a).GetNeighbors() if x.GetSymbol() == "H"]
+        if not hs_of(i):
+            continue
+        grp = [j for j in heavy if ref.syms[j] == "C" and j not in done and hs_of(j) and
+               (j == i or same_everywhere(i, j))]
+        done.update(grp)
+        hs = [h for j in grp for h in hs_of(j)]
+        nparts = 1
+        for m in mols:
+            envs = {tuple(next((g for g in m.groups if h in g), [h])) for h in hs}
+            nparts = max(nparts, min(2, len(envs)) if len(hs_of(i)) == 2 else 1)
+        for part in range(nparts):
+            tag = "" if nparts == 1 else " (" + "ab"[part] + ")"
+            rows.append({"key": "H@C" + ",".join(map(str, grp)) + ("" if nparts == 1 else "ab"[part]),
+                         "nucleus": "H", "atoms": hs, "part": part, "nparts": nparts,
+                         "label": f"{len(hs) // nparts}H on C " + ", ".join(map(str, grp)) + tag})
+    return rows
+
+
+def row_value(row, values: np.ndarray, exp_pair=None):
+    """Calculated value (sigma or delta) for one row. For an a/b pair the two H are sorted and matched to the
+    two experimental values in the same order (interchangeable assignment, as recommended for DP4+)."""
+    v = np.array([values[a] for a in row["atoms"]], float)
+    if row["nparts"] == 1:
+        return float(np.nanmean(v))
+    v = np.sort(v)
+    half = len(v) // 2
+    lo, hi = float(np.nanmean(v[:half])), float(np.nanmean(v[half:]))
+    return (lo, hi)
+
+
+def write_exp_sheet(cfg, groups: dict, results: dict) -> Path:
+    """groups: {solvent: [Molecule]} -> experimental_input.xlsx (values already typed in are kept)."""
+    from openpyxl import Workbook, load_workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    path = exp_xlsx_path(cfg)
+    old = read_exp_sheet(path) if path.exists() else {}
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "How to use"
+    yellow = PatternFill("solid", fgColor="FFF2A8")
+    head = PatternFill("solid", fgColor="4B2A7B")
+    for k, line in enumerate([
+            "Experimental shifts for the DP4+ ranking",
+            "",
+            "1. Each 'Shifts_<solvent>' sheet has one row per carbon and per proton position of your candidates.",
+            "   Atom numbers are the ones in the picture (heavy atoms in SMILES order, starting at 0).",
+            "2. Type your measured shift (ppm) in the yellow column. Leave a row empty if you do not know it.",
+            "   'C 2, 6' = two carbons that are equivalent in every candidate: one value for both.",
+            "   '(a)' and '(b)' = two different protons on the same CH2: enter both shifts in any order.",
+            "   OH / NH protons have no row: DP4+ leaves exchangeable protons out.",
+            "3. The grey columns show what each candidate predicts, as a help for assigning. They are not used.",
+            "4. Save and close Excel, set ACTION = \"report\" in the script (or press 'Generate report' in the",
+            "   window) and run it. You get the ranking and client_report.pdf in the same folder."]):
+        ws.cell(row=k + 1, column=1, value=line).font = Font(bold=(k == 0), size=14 if k == 0 else 11)
+    ws.column_dimensions["A"].width = 110
+    for solv, mols in groups.items():
+        sh = wb.create_sheet(_sheet_title(solv))
+        rows = exp_rows(mols)
+        cols = ["Row key", "Nucleus", "Position", "Experimental shift (ppm)"] + \
+               [f"Calc. {m.fname} (ppm)" for m in mols] + ["Atoms"]
+        for c, t in enumerate(cols, 1):
+            cell = sh.cell(row=1, column=c, value=t)
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = head
+            cell.alignment = Alignment(wrap_text=True, vertical="center")
+        for r, row in enumerate(rows, 2):
+            sh.cell(row=r, column=1, value=row["key"]).font = Font(color="999999")
+            sh.cell(row=r, column=2, value="13C" if row["nucleus"] == "C" else "1H")
+            sh.cell(row=r, column=3, value=row["label"])
+            e = sh.cell(row=r, column=4, value=old.get((sh.title, row["key"])))
+            e.fill = yellow
+            e.number_format = "0.00"
+            for k, m in enumerate(mols):
+                d = results[m.name]["delta"]
+                v = row_value(row, -d)          # sort on -delta = sort on sigma
+                v = -v if row["nparts"] == 1 else -(v[0] if row["part"] == 0 else v[1])
+                c = sh.cell(row=r, column=5 + k, value=None if np.isnan(v) else round(float(v), 2))
+                c.font = Font(color="777777")
+                c.number_format = "0.00"
+            sh.cell(row=r, column=5 + len(mols), value=" ".join(map(str, row["atoms"]))).font = Font(color="999999")
+        for c, wdt in enumerate([12, 8, 22, 16] + [16] * len(mols) + [14], 1):
+            sh.column_dimensions[chr(64 + c)].width = wdt
+        sh.row_dimensions[1].height = 32
+        sh.freeze_panes = "D2"
+        png = mols[0].root / "results" / f"{mols[0].fname}_atom_numbers.png"
+        if png.is_file():
+            try:
+                from openpyxl.drawing.image import Image as XLImage
+                img = XLImage(str(png))
+                scale = 380.0 / max(img.width, 1)
+                img.width, img.height = img.width * scale, img.height * scale
+                sh.add_image(img, chr(64 + len(cols) + 2) + "2")
+            except Exception:
+                pass
+    tmp = path.with_suffix(".tmp.xlsx")
+    wb.save(tmp)
+    try:
+        os.replace(tmp, path)
+    except PermissionError:
+        tmp.unlink(missing_ok=True)
+        raise RuntimeError(f"{path} is open in Excel: close it and run again")
+    return path
+
+
+def exp_xlsx_path(cfg) -> Path:
+    x = (cfg.get("experimental_xlsx") or "").strip()
+    return Path(x) if x else Path(cfg["workdir"]) / "experimental_input.xlsx"
+
+
+def read_exp_sheet(path: Path) -> dict:
+    """{(sheet, row key): value} for every filled-in experimental cell."""
+    from openpyxl import load_workbook
+    try:
+        wb = load_workbook(path, data_only=True, read_only=True)
+    except PermissionError:
+        raise RuntimeError(f"{path} is open in Excel: save, close it and run again")
+    out = {}
+    for sh in wb.worksheets:
+        if not sh.title.startswith("Shifts_"):
+            continue
+        for r in sh.iter_rows(min_row=2, values_only=True):
+            if not r or r[0] is None or len(r) < 4 or r[3] in (None, ""):
+                continue
+            try:
+                out[(sh.title, str(r[0]))] = float(str(r[3]).replace(",", "."))
+            except ValueError:
+                raise RuntimeError(f"{path}, sheet {sh.title}: '{r[3]}' in row {r[0]} is not a number")
+    wb.close()
+    return out
+
+
+# ---------------------------------------------------------------- DP4+ maths
+def _t_logsf(x, prm):
+    import math
+    n, mu, s = prm
+    return math.log(max(1e-300, 1.0 - t_cdf(abs((x - mu) / s), n)))
+
+
+def dp4plus_rank(cfg, mols: list, results: dict, tms_dp4: dict, exp: dict, sheet: str) -> dict:
+    """DP4+ for one group of candidates. Returns probabilities (%), errors and the data for the plots."""
+    solvent = mols[0].solvent
+    prm, key = dp4_params(cfg, solvent)
+    rows = [r for r in exp_rows(mols)]
+    data = []                                   # (row, exp value)
+    pairs = {}
+    for r in rows:
+        if r["nparts"] == 2:
+            pairs.setdefault(r["key"][:-1], []).append(r)
+    for r in rows:
+        v = exp.get((sheet, r["key"]))
+        if v is None:
+            continue
+        if r["nparts"] == 2:
+            sib = [x for x in pairs[r["key"][:-1]] if x is not r][0]
+            v2 = exp.get((sheet, sib["key"]))
+            if v2 is None:                       # only one of a/b known: compare with the CH2 mean
+                data.append((dict(r, nparts=1, part=0), v))
+                continue
+            if r["part"] == 1:
+                continue
+            lo_e, hi_e = sorted([v, v2])         # larger delta <-> smaller sigma
+            data.append((dict(r, part=0), hi_e))
+            data.append((dict(sib, part=1), lo_e))
+            continue
+        data.append((r, v))
+    nuc_n = {n: sum(1 for r, _ in data if r["nucleus"] == n) for n in ("H", "C")}
+    out = {"key": key, "params": prm is not None, "n": nuc_n, "cands": [], "method": "DP4+"}
+    sig_dp4 = {m.name: m.sigma_dp4() if _dp4_applies(m) else None for m in mols}
+    use_dp4 = prm is not None and all(s is not None for s in sig_dp4.values()) and \
+        all(tms_dp4.get(n) for n in ("H", "C") if nuc_n[n])
+    if not use_dp4:
+        out["method"] = "DP4 (fallback)"
+    logp = {k: np.zeros(len(mols)) for k in ("H_uns", "H_sca", "C_uns", "C_sca")}
+    for k, m in enumerate(mols):
+        cand = {"name": m.fname, "points": {"H": [], "C": []}, "mae": {}, "cmae": {}}
+        for nuc in ("H", "C"):
+            sub = [(r, e) for r, e in data if r["nucleus"] == nuc]
+            if not sub:
+                continue
+            if use_dp4:
+                sig = sig_dp4[m.name]
+                calc = []
+                for r, e in sub:
+                    v = row_value(r, sig)
+                    v = v if r["nparts"] == 1 else (v[0] if r["part"] == 0 else v[1])
+                    calc.append(tms_dp4[nuc] - v)
+            else:
+                d = results[m.name]["delta"]
+                calc = []
+                for r, e in sub:
+                    v = row_value(r, -d)
+                    calc.append(-v if r["nparts"] == 1 else -(v[0] if r["part"] == 0 else v[1]))
+            calc = np.array(calc)
+            expv = np.array([e for _, e in sub])
+            uns = calc - expv
+            if len(sub) > 1 and np.ptp(expv) > 0:
+                a, b = np.polyfit(expv, calc, 1)
+                sca_vals = (calc - b) / a if abs(a) > 1e-10 else calc
+            else:
+                sca_vals = calc
+            sca = sca_vals - expv
+            cand["mae"][nuc] = float(np.mean(np.abs(uns)))
+            cand["cmae"][nuc] = float(np.mean(np.abs(sca)))
+            cand["points"][nuc] = list(zip(expv.tolist(), calc.tolist()))
+            if use_dp4:
+                for (r, _), eu, es in zip(sub, uns, sca):
+                    hyb = "sp2" if hybrid_label(m.mol, r["atoms"][0]) == "sp2" else "sp3"
+                    logp[f"{nuc}_uns"][k] += _t_logsf(eu, prm[f"{nuc}{hyb}"])
+                    logp[f"{nuc}_sca"][k] += _t_logsf(es, prm[f"{nuc}sca"])
+            else:
+                sd, nu = DP4[nuc]
+                logp[f"{nuc}_sca"][k] += sum(_t_logsf(x, (nu, 0.0, sd)) for x in sca)
+        out["cands"].append(cand)
+
+    def norm(lp):
+        p = np.exp(lp - lp.max())
+        return (100 * p / p.sum()).tolist()
+
+    probs = {}
+    for nuc in ("H", "C"):
+        if nuc_n[nuc]:
+            if use_dp4:
+                probs[f"{nuc} unscaled"] = norm(logp[f"{nuc}_uns"])
+            probs[f"{nuc} scaled"] = norm(logp[f"{nuc}_sca"])
+            probs[nuc] = norm(logp[f"{nuc}_uns"] + logp[f"{nuc}_sca"])
+    tot = sum(logp.values())
+    probs["all"] = norm(tot)
+    out["probs"] = probs
+    return out
+
+
+def tms_dp4_sigma(refs, solvent, level="") -> dict:
+    """delta = sigma0 - sigma at the DP4+ level: TMS sigma (same solvent) computed at that level."""
+    r = refs.get(("TMS", solvent or "", level))
+    if r is None or not _dp4_applies(r):
+        return {}
+    sig = r.sigma_dp4()
+    if sig is None:
+        return {}
+    out = {}
+    for el in ("H", "C"):
+        v = [s for s, e in zip(sig, r.syms) if e == el]
+        if v and not np.all(np.isnan(v)):
+            out[el] = float(np.nanmean(v))
+    return out
+
+
+# ---------------------------------------------------------------- client report
+_BRAND = "#4B2A7B"
+_GOOD, _GREY = "#2E8B57", "#B8B8C8"
+
+
+def _verdict(p: float):
+    if p >= 95:
+        return "Strong support", _GOOD
+    if p >= 75:
+        return "Moderate support", "#D08C00"
+    return "Not conclusive", "#B03A2E"
+
+
+def _mol_png(m, highlight=False, size=(520, 400)):
+    from io import BytesIO
+    from PIL import Image
+    mol2d = Chem.RemoveHs(m.mol, updateExplicitCount=True)
+    Chem.rdDepictor.Compute2DCoords(mol2d)
+    d = rdMolDraw2D.MolDraw2DCairo(*size)
+    o = d.drawOptions()
+    o.bondLineWidth = 2
+    o.clearBackground = True
+    rdMolDraw2D.PrepareAndDrawMolecule(d, mol2d)
+    d.FinishDrawing()
+    return Image.open(BytesIO(d.GetDrawingText()))
+
+
+def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+    from matplotlib.patches import FancyBboxPatch
+    cr = cfg.get("client_report") or {}
+    path = Path(cfg["workdir"]) / "client_report.pdf"
+    today = f"{datetime.date.today():%d %B %Y}"
+    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 10})
+
+    def header(fig, subtitle):
+        fig.patches.append(FancyBboxPatch((0, 0.915), 1, 0.085, boxstyle="square,pad=0", transform=fig.transFigure,
+                                          facecolor=_BRAND, edgecolor="none"))
+        fig.text(0.06, 0.962, cr.get("title") or "Structure confirmation report", color="white", fontsize=19,
+                 weight="bold", va="center")
+        fig.text(0.06, 0.931, subtitle, color="#E6DDF5", fontsize=10, va="center")
+        fig.text(0.94, 0.962, today, color="white", fontsize=10, ha="right", va="center")
+        who = "  |  ".join(x for x in (cr.get("client"), cr.get("prepared_by")) if x)
+        if who:
+            fig.text(0.94, 0.931, who, color="#E6DDF5", fontsize=9, ha="right", va="center")
+
+    def footer(fig, page):
+        fig.text(0.06, 0.02, "Computed with smiles2nmr + ORCA 6. Ranking method: DP4+ (Grimblat, Zanardi & Sarotti, "
+                 "J. Org. Chem. 2015).", fontsize=7, color="#777777")
+        fig.text(0.94, 0.02, f"page {page}", fontsize=7, color="#777777", ha="right")
+
+    page = 0
+    with PdfPages(path) as pdf:
+        for rk in ranks:
+            mols = mols_by_group[rk["group"]]
+            names = [c["name"] for c in rk["cands"]]
+            p = rk["probs"]["all"]
+            best = int(np.argmax(p))
+            label, colour = _verdict(p[best])
+            solv = rk["group"] or "gas phase"
+            # ---------------- page 1: the answer
+            page += 1
+            fig = plt.figure(figsize=(8.27, 11.69))
+            header(fig, (cr.get("sample") or "Sample") + f"  -  {len(names)} candidate structures, NMR in {solv}")
+            fig.text(0.06, 0.875, "Result", fontsize=13, weight="bold", color=_BRAND)
+            headline = (f"{names[best]} is the structure that best matches the measured NMR spectrum."
+                        if p[best] >= 75 else
+                        f"{names[best]} fits slightly better, but the data cannot clearly tell the candidates apart.")
+            fig.text(0.06, 0.84, headline, fontsize=14, weight="bold", wrap=True)
+            fig.patches.append(FancyBboxPatch((0.06, 0.785), 0.30, 0.035, boxstyle="round,pad=0.004",
+                                              transform=fig.transFigure, facecolor=colour, edgecolor="none"))
+            fig.text(0.21, 0.8025, f"{label}: {p[best]:.1f} %", color="white", fontsize=12, weight="bold",
+                     ha="center", va="center")
+            nh, nc = rk["n"]["H"], rk["n"]["C"]
+            fig.text(0.39, 0.8025, f"based on {nc} carbon and {nh} proton signals", fontsize=10, color="#555555",
+                     va="center")
+            ax = fig.add_axes([0.22, 0.60, 0.70, 0.15])
+            order = list(range(len(names)))[::-1]
+            ax.barh([names[i] for i in order], [p[i] for i in order],
+                    color=[_BRAND if i == best else _GREY for i in order], height=0.6)
+            for y, i in enumerate(order):
+                ax.text(min(p[i] + 1.5, 88), y, f"{p[i]:.1f} %", va="center", fontsize=11,
+                        weight="bold" if i == best else "normal")
+            ax.set_xlim(0, 100)
+            ax.set_xlabel("Probability that this candidate is the correct structure (%)")
+            for s in ("top", "right"):
+                ax.spines[s].set_visible(False)
+            ax.tick_params(axis="y", labelsize=11)
+            # structures
+            n = len(mols)
+            w = 0.88 / n
+            for k, m in enumerate(mols):
+                axm = fig.add_axes([0.06 + k * w, 0.30, w - 0.015, 0.24])
+                axm.imshow(_mol_png(m))
+                axm.set_xticks([])
+                axm.set_yticks([])
+                for s in axm.spines.values():
+                    s.set_edgecolor(_BRAND if k == best else "#DDDDDD")
+                    s.set_linewidth(3 if k == best else 1)
+                axm.set_title(f"{names[k]}  ({p[k]:.1f} %)", fontsize=10, weight="bold" if k == best else "normal",
+                              color=_BRAND if k == best else "#444444")
+            fig.text(0.06, 0.25, "What this means", fontsize=13, weight="bold", color=_BRAND)
+            if p[best] >= 95:
+                msg = (f"The measured spectrum fits {names[best]} clearly better than the other candidates. "
+                       "This is the level of agreement usually accepted in the literature as a reliable assignment.")
+            elif p[best] >= 75:
+                msg = (f"{names[best]} fits best, but another candidate cannot be ruled out. More signals "
+                       "(e.g. a full 13C list, or 2D NMR) would make the answer firmer.")
+            else:
+                msg = ("The candidates fit the spectrum about equally well, so the data cannot tell them apart. "
+                       "We recommend more experimental data or additional candidate structures.")
+            fig.text(0.06, 0.225, msg, fontsize=10.5, va="top", wrap=True)
+            fig.text(0.06, 0.13, "How the probability is obtained", fontsize=11, weight="bold", color=_BRAND)
+            fig.text(0.06, 0.11, "For each candidate we predicted its NMR spectrum from first principles and compared "
+                     "it, signal by signal,\nwith your measured spectrum. DP4+ turns the size of the differences into "
+                     "a probability for each candidate.", fontsize=9.5, va="top", color="#333333")
+            footer(fig, page)
+            pdf.savefig(fig)
+            plt.close(fig)
+            # ---------------- page 2: the evidence
+            page += 1
+            fig = plt.figure(figsize=(8.27, 11.69))
+            header(fig, "How well each candidate matches the measured spectrum")
+            others = iter(["#9AA0B4", "#3B9AB2", "#E1AF00", "#C46C5A"])
+            col = {k: (_BRAND if k == best else next(others)) for k in range(len(names))}
+            for j, (nuc, title, unit_tol) in enumerate((("C", "Carbon-13 shifts", 3.0), ("H", "Proton shifts", 0.3))):
+                ax = fig.add_axes([0.10, 0.56 - j * 0.40, 0.55, 0.30])
+                allv = [v for c in rk["cands"] for pt in c["points"][nuc] for v in pt]
+                if not allv:
+                    ax.axis("off")
+                    ax.text(0.5, 0.5, f"no {title.lower()} entered", ha="center")
+                    continue
+                lo, hi = min(allv), max(allv)
+                pad = (hi - lo) * 0.05 + 0.1
+                ax.plot([lo - pad, hi + pad], [lo - pad, hi + pad], color="#CCCCCC", lw=1, zorder=0)
+                ax.fill_between([lo - pad, hi + pad], [lo - pad - unit_tol, hi + pad - unit_tol],
+                                [lo - pad + unit_tol, hi + pad + unit_tol], color="#EEF7EE", zorder=0)
+                for k, c in enumerate(rk["cands"]):
+                    pts = np.array(c["points"][nuc])
+                    if len(pts):
+                        ax.scatter(pts[:, 0], pts[:, 1], s=36 if k == best else 22, color=col[k],
+                                   alpha=0.95 if k == best else 0.6, label=f"{c['name']}  (avg. error "
+                                   f"{c['cmae'][nuc]:.2f} ppm)", zorder=3 if k == best else 2,
+                                   edgecolor="white", linewidth=0.5)
+                ax.set_xlabel("Measured shift (ppm)")
+                ax.set_ylabel("Predicted shift (ppm)")
+                ax.set_title(title, loc="left", weight="bold", color=_BRAND)
+                ax.legend(fontsize=8, loc="upper left", frameon=False)
+                for s in ("top", "right"):
+                    ax.spines[s].set_visible(False)
+                axb = fig.add_axes([0.73, 0.56 - j * 0.40, 0.21, 0.30])
+                errs = [c["cmae"].get(nuc, np.nan) for c in rk["cands"]]
+                axb.bar(range(len(errs)), errs, color=[col[k] for k in range(len(errs))])
+                axb.set_xticks(range(len(errs)))
+                axb.set_xticklabels([c["name"] for c in rk["cands"]], rotation=30, ha="right", fontsize=8)
+                axb.set_title("average error (ppm)\nlower = better", fontsize=9)
+                for s in ("top", "right"):
+                    axb.spines[s].set_visible(False)
+            fig.text(0.10, 0.115, "Each dot is one signal. Dots on the grey line mean prediction = measurement; the "
+                     "green band is the typical\naccuracy of the method (about 3 ppm for carbon, 0.3 ppm for protons).",
+                     fontsize=9, va="top", color="#333333")
+            fig.text(0.10, 0.07, "How we did it:  (1) found all low-energy shapes of each candidate;  (2) computed each "
+                     "shape's NMR spectrum\nwith quantum chemistry, in the same solvent as your sample;  (3) averaged "
+                     "them by how common each shape is,\nand compared the result with your spectrum.",
+                     fontsize=8.5, va="top", color="#555555")
+            footer(fig, page)
+            pdf.savefig(fig)
+            plt.close(fig)
+            # ---------------- page 3: technical appendix (optional)
+            if not cr.get("technical_appendix", True):
+                continue
+            page += 1
+            fig = plt.figure(figsize=(8.27, 11.69))
+            header(fig, "Technical appendix (for specialists)")
+            m0 = mols[0].cfg
+            lv = (m0.get("dp4plus") or {}).get("nmr_level", "")
+            lines = [f"Ranking method: {rk['method']}" + ("" if rk["method"] == "DP4+" else
+                                                          "  (DP4+ level not available - see log)"),
+                     "", "Probabilities (%)"]
+            keys = [k for k in ("H unscaled", "H scaled", "H", "C unscaled", "C scaled", "C", "all") if k in rk["probs"]]
+            lines.append(f"{'':<20s}" + "".join(f"{nm[:12]:>13s}" for nm in names))
+            for k in keys:
+                lines.append(f"{('DP4+ ' + k if k != 'all' else 'DP4+ all data'):<20s}" +
+                             "".join(f"{v:13.1f}" for v in rk["probs"][k]))
+            lines += ["", "Errors vs experiment (ppm): MAE = unscaled, CMAE = after linear scaling"]
+            for c in rk["cands"]:
+                lines.append(f"  {c['name']:<20s}" + "  ".join(f"{nuc} MAE {c['mae'][nuc]:.2f} CMAE {c['cmae'][nuc]:.2f}"
+                                                         for nuc in ("C", "H") if nuc in c["mae"]))
+            lines += ["", "Computational protocol",
+                      f"  Conformers   : " + ("ORCA GOAT (GFN2-xTB)" if m0['conformers']['method'] == "goat" else
+                                          "RDKit ETKDG + MMFF") + f" search, kept within "
+                      f"{m0['opt']['window']} kcal/mol (Gibbs) after DFT",
+                      f"  Geometries   : {m0['opt']['method']} {m0['opt']['basis']} + frequencies, "
+                      f"{m0.get('solvation', 'cpcm').upper()}({solv})",
+                      f"  NMR (ranking): GIAO {lv}, CPCM({solv}); TMS computed at the same level",
+                      f"  NMR (labels) : GIAO {m0['nmr']['method']} / {m0['nmr']['basis']}",
+                      f"  Averaging    : Boltzmann at {m0['temperature']} K; diastereotopic CH2 protons assigned "
+                      "interchangeably",
+                      f"  Software     : ORCA 6, RDKit, smiles2nmr",
+                      "", "Key decisions and references",
+                      "  DP4+ statistics and the mPW1PW91/6-31+G(d,p) level: [1]; parameters from DP4+App [2];",
+                      "  good practice (exchangeable H excluded, interchangeable CH2 H): [3]",
+                      "  Conformer search: [4]; geometry level r2SCAN-3c: [5]; ORCA: [6]; solvation CPCM: [7];",
+                      "  shielding basis pcSseg-n: [8]; computational NMR review: [9]", ""]
+            for k, ref in enumerate(("dp4plus", "dp4app", "review", "goat", "r2scan3c", "orca", "cpcm", "pcsseg",
+                                     "tantillo"), 1):
+                lines.append(f"  [{k}] {REFERENCES[ref]}")
+            fig.text(0.06, 0.88, "\n".join(lines), family="monospace", fontsize=7.6, va="top")
+            footer(fig, page)
+            pdf.savefig(fig)
+            plt.close(fig)
+        info = pdf.infodict()
+        info["Title"] = cr.get("title") or "Structure confirmation report"
+    return path
+
+
+def dp4plus_and_report(cfg, results: dict, mols: dict, refs: dict) -> None:
+    """After the shifts: write/refresh experimental_input.xlsx; if it has values, rank + client report."""
+    if not (cfg.get("dp4plus") or {}).get("enabled") and not (cfg.get("client_report") or {}).get("enabled"):
+        return
+    if benchmark_mode(cfg):
+        log("  (DP4+ ranking and client report are skipped in benchmark mode)")
+        return
+    groups = {}
+    for n, m in mols.items():
+        if n in results:
+            groups.setdefault(m.solvent, []).append(m)
+    try:
+        path = write_exp_sheet(cfg, groups, results)
+    except ImportError:
+        log("  (no experimental_input.xlsx: pip install openpyxl)")
+        return
+    exp = read_exp_sheet(path)
+    if not exp:
+        log(f"\nExperimental sheet: {path}\n  Type your measured shifts into the yellow column, save, then set "
+            f"ACTION = \"report\" and press Run.")
+        return
+    ranks = []
+    lines = []
+    for solv, ms in groups.items():
+        sheet = _sheet_title(solv)
+        if len(ms) < 2 or not any(k[0] == sheet for k in exp):
+            continue
+        rk = dp4plus_rank(cfg, ms, results, tms_dp4_sigma(refs, solv), exp, sheet)
+        rk["group"] = solv
+        ranks.append(rk)
+        lines.append(f"{rk['method']} in {solv or 'gas phase'} ({rk['n']['C']} C, {rk['n']['H']} H):")
+        for k, c in enumerate(rk["cands"]):
+            lines.append(f"  {c['name']:<22s}" + "  ".join(f"{key} {rk['probs'][key][k]:5.1f} %"
+                                                         for key in ("H", "C", "all") if key in rk["probs"]))
+    if not ranks:
+        log("  (no DP4+ ranking: it needs 2 or more candidates in the same solvent with values in the sheet)")
+        return
+    log("\n" + "\n".join(lines))
+    wd = Path(cfg["workdir"])
+    with open(wd / "dp4plus.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(["solvent", "method", "candidate", "probability set", "probability %", "MAE C", "CMAE C",
+                    "MAE H", "CMAE H"])
+        for rk in ranks:
+            for k, c in enumerate(rk["cands"]):
+                for key, ps in rk["probs"].items():
+                    w.writerow([rk["group"] or "gas", rk["method"], c["name"], key, round(ps[k], 2)] +
+                               [round(c[t][n], 3) if n in c[t] else "" for n in ("C", "H") for t in ("mae", "cmae")])
+    log(f"DP4+ table: {wd / 'dp4plus.csv'}")
+    if (cfg.get("client_report") or {}).get("enabled"):
+        try:
+            log(f"Client report: {write_client_report(cfg, ranks, groups)}")
+        except ImportError:
+            log("  (no client report: pip install matplotlib)")
+
+
+
 def main() -> int:
     act = ACTION.strip().lower()
     if act == "presets":
@@ -3789,7 +4483,10 @@ def main() -> int:
             return action_status(cfg)
         if act == "run":
             return action_run(cfg)
-        log(f"Unknown ACTION {ACTION!r}: use run, status, parse, presets or selftest")
+        if act == "report":
+            _REPORT_ONLY.set()
+            return action_run(cfg)
+        log(f"Unknown ACTION {ACTION!r}: use run, report, status, parse, presets or selftest")
         return 1
     except (ValueError, FileNotFoundError, RuntimeError) as e:
         log(f"\nERROR: {e}")
