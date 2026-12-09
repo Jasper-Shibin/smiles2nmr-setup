@@ -4054,7 +4054,7 @@ def hala_row_keys(cfg, mols, rows) -> set:
             carbons = r["atoms"]
         else:
             carbons = [nb.GetIdx() for h in r["atoms"] for nb in ref.mol.GetAtomWithIdx(h).GetNeighbors()]
-        if any(m.hala.get(c) in excl for m in mols for c in carbons):
+        if any(_rhala(m).get(c) in excl for m in mols for c in carbons):
             out.add(r["key"])
     return out
 
@@ -4110,6 +4110,67 @@ def _sheet_title(solvent: str) -> str:
     return re.sub(r"[\[\]:*?/\\]", "_", f"Shifts_{solvent or 'gas'}")[:31]
 
 
+def map_to_reference(mols: list) -> list:
+    """Candidates of one group can list their atoms in a different order (a diastereomer written as another
+    SMILES). The experimental sheet uses the first candidate's atom numbers, so every other candidate gets
+    m.refmap: refmap[i] = its own index of the reference atom i (None = same numbering). Among the symmetry-
+    equivalent matches the one closest to the identity is used. Returns the candidates that do not share the
+    reference's bonding (different constitution): they cannot share one sheet and are left out."""
+    ref = mols[0]
+    ref.refmap = None
+    skipped = []
+    for m in mols[1:]:
+        m.refmap = None
+        if m.syms == ref.syms and all(
+                m.mol.GetBondBetweenAtoms(b.GetBeginAtomIdx(), b.GetEndAtomIdx()) is not None
+                for b in ref.mol.GetBonds()) and m.mol.GetNumBonds() == ref.mol.GetNumBonds():
+            continue                                      # same numbering already
+        q = Chem.RemoveHs(ref.mol)
+        t = Chem.RemoveHs(m.mol)
+        matches = t.GetSubstructMatches(q, useChirality=False, uniquify=False, maxMatches=10000) \
+            if q.GetNumAtoms() == t.GetNumAtoms() else ()
+        if not matches:
+            skipped.append(m)
+            continue
+        heavy_ref = [a.GetIdx() for a in ref.mol.GetAtoms() if a.GetSymbol() != "H"]
+        heavy_m = [a.GetIdx() for a in m.mol.GetAtoms() if a.GetSymbol() != "H"]
+        best = max(matches, key=lambda mt: sum(heavy_ref[k] == heavy_m[v] for k, v in enumerate(mt)))
+        amap = {heavy_ref[k]: heavy_m[v] for k, v in enumerate(best)}
+        for hr, hm in list(amap.items()):                 # H atoms: pair them per heavy atom, in index order
+            hs_r = sorted(n.GetIdx() for n in ref.mol.GetAtomWithIdx(hr).GetNeighbors() if n.GetSymbol() == "H")
+            hs_m = sorted(n.GetIdx() for n in m.mol.GetAtomWithIdx(hm).GetNeighbors() if n.GetSymbol() == "H")
+            if len(hs_r) != len(hs_m):
+                break
+            amap.update(zip(hs_r, hs_m))
+        if len(amap) != len(ref.syms):
+            skipped.append(m)
+            continue
+        m.refmap = np.array([amap[i] for i in range(len(ref.syms))])
+    return skipped
+
+
+def _rv(m, arr):
+    """Per-atom array of candidate m in the reference numbering."""
+    rm = getattr(m, "refmap", None)
+    return arr if rm is None or arr is None else np.asarray(arr)[rm]
+
+
+def _rgroups(m) -> list:
+    rm = getattr(m, "refmap", None)
+    if rm is None:
+        return m.groups
+    inv = {int(v): k for k, v in enumerate(rm)}
+    return [[inv[a] for a in g] for g in m.groups]
+
+
+def _rhala(m) -> dict:
+    rm = getattr(m, "refmap", None)
+    if rm is None:
+        return m.hala
+    inv = {int(v): k for k, v in enumerate(rm)}
+    return {inv[a]: f for a, f in m.hala.items()}
+
+
 def exp_rows(mols: list) -> list:
     """Rows of the experimental sheet, common to all candidates of one group (same atom numbering).
     C: one row per carbon, equivalent carbons (in every candidate) merged. H: one row per carbon carrying H;
@@ -4118,7 +4179,7 @@ def exp_rows(mols: list) -> list:
     n = len(ref.syms)
 
     def same_everywhere(i, j):
-        return all(any(i in g and j in g for g in m.groups) for m in mols)
+        return all(any(i in g and j in g for g in _rgroups(m)) for m in mols)
 
     rows = []
     done = set()
@@ -4143,7 +4204,7 @@ def exp_rows(mols: list) -> list:
         hs = [h for j in grp for h in hs_of(j)]
         nparts = 1
         for m in mols:
-            envs = {tuple(next((g for g in m.groups if h in g), [h])) for h in hs}
+            envs = {tuple(next((g for g in _rgroups(m) if h in g), [h])) for h in hs}
             nparts = max(nparts, min(2, len(envs)) if len(hs_of(i)) == 2 else 1)
         for part in range(nparts):
             tag = "" if nparts == 1 else " (" + "ab"[part] + ")"
@@ -4211,7 +4272,7 @@ def write_exp_sheet(cfg, groups: dict, results: dict) -> Path:
             e.fill = yellow
             e.number_format = "0.00"
             for k, m in enumerate(mols):
-                d = results[m.name]["delta"]
+                d = _rv(m, results[m.name]["delta"])
                 v = row_value(row, -d)          # sort on -delta = sort on sigma
                 v = -v if row["nparts"] == 1 else -(v[0] if row["part"] == 0 else v[1])
                 c = sh.cell(row=r, column=5 + k, value=None if np.isnan(v) else round(float(v), 2))
@@ -4307,7 +4368,7 @@ def dp4plus_rank(cfg, mols: list, results: dict, tms_dp4: dict, exp: dict, sheet
     data = [(r, e) for r, e in data if r["nucleus"] in use_nuc]
     nuc_n = {n: sum(1 for r, _ in data if r["nucleus"] == n) for n in ("H", "C")}
     out = {"key": key, "params": prm is not None, "n": nuc_n, "cands": [], "method": "DP4+"}
-    sig_dp4 = {m.name: m.sigma_dp4() if _dp4_applies(m) else None for m in mols}
+    sig_dp4 = {m.name: _rv(m, m.sigma_dp4()) if _dp4_applies(m) else None for m in mols}
     use_dp4 = prm is not None and all(s is not None for s in sig_dp4.values()) and \
         all(tms_dp4.get(n) for n in ("H", "C") if nuc_n[n])
     if not use_dp4:
@@ -4341,7 +4402,7 @@ def dp4plus_rank(cfg, mols: list, results: dict, tms_dp4: dict, exp: dict, sheet
                     v = v if r["nparts"] == 1 else (v[0] if r["part"] == 0 else v[1])
                     calc.append(tms_dp4[nuc] - v)
             else:
-                d = results[m.name]["delta"]
+                d = _rv(m, results[m.name]["delta"])
                 calc = []
                 for r, e in sub:
                     v = row_value(r, -d)
@@ -4360,7 +4421,7 @@ def dp4plus_rank(cfg, mols: list, results: dict, tms_dp4: dict, exp: dict, sheet
             cand["points"][nuc] = list(zip(expv.tolist(), calc.tolist()))
             for (r, e), cv, eu, es in zip(sub, calc, uns, sca):
                 if use_dp4:
-                    hyb = "sp2" if hybrid_label(m.mol, r["atoms"][0]) == "sp2" else "sp3"
+                    hyb = "sp2" if hybrid_label(mols[0].mol, r["atoms"][0]) == "sp2" else "sp3"
                     lu, ls = _t_logsf(eu, prm[f"{nuc}{hyb}"]), _t_logsf(es, prm[f"{nuc}sca"])
                     logp[f"{nuc}_uns"][k] += lu
                 else:
@@ -4834,6 +4895,11 @@ def dp4plus_and_report(cfg, results: dict, mols: dict, refs: dict) -> None:
     for n, m in mols.items():
         if n in results:
             groups.setdefault(m.solvent, []).append(m)
+    for solv in list(groups):
+        for m in map_to_reference(groups[solv]):
+            log(f"  {m.name} has different bonding from {groups[solv][0].name}: it is left out of the experimental "
+                f"sheet and the ranking for {solv or 'gas phase'} (one sheet needs the same skeleton)")
+            groups[solv].remove(m)
     try:
         path = write_exp_sheet(cfg, groups, results)
     except ImportError:
