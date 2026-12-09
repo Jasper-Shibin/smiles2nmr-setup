@@ -144,6 +144,9 @@ Before a run starts, the window checks the working folder for ORCA output of the
 The DP4+ statistics are the published ones for this level (Grimblat, Zanardi & Sarotti, J. Org. Chem. 2015),
 taken from the DP4+App parameter bank (MIT licence).
 
+- The client report now has two extra pages (`CLIENT_REPORT["method_pages"]`, on by default): each step
+  (conformer search, optimisation, NMR, DP4/DP4+), why it is done and its literature reference; then why the
+  statistics favour the winner, with the signals that move the odds most and a table of their errors.
 - **1H only:** set "Rank with" on tab 6 to "1H only (ignore 13C)" (in the .py: `DP4PLUS["nuclei"] = "H"`).
   The 13C column is then ignored even if filled in. "13C only" works the same way.
 - **Iodine and other elements heavier than Br:** DP4+ has no statistics for them, so the extra DP4+ NMR job is
