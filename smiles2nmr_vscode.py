@@ -648,17 +648,136 @@ def preflight(cfg: dict) -> None:
 # ================================================================================ basis coverage
 _PT = Chem.GetPeriodicTable()
 
-# (regex on lower-cased basis name, (zmin, zmax), confirmed?, note)
-COVERAGE = [
-    (r"^(aug-)?pcs?seg-[0-4]$", (1, 36), True, "Jensen pc(S)seg-n: H-Kr"),
-    (r"^(aug-)?pcj-[0-4]$", (1, 18), True, "Jensen pcJ-n: H-Ar (Basis Set Exchange)"),
-    (r"^(ma-)?def2-", (1, 86), True, "Karlsruhe def2: H-Rn; Rb-Rn use def2-ECP automatically"),
-    (r"^x2c-.*all(-s)?$", (1, 86), False, "Weigend x2c-*all(-s): H-Rn, all-electron, for X2C"),
-    (r"^6-31", (1, 30), False, "Pople 6-31G family: about H-Zn in ORCA"),
-    (r"^6-311", (1, 36), False, "Pople 6-311G family: about H-Kr (no iodine)"),
-    (r"^(aug-)?cc-p(w?c)?v[dtq5]z$", (1, 36), False, "Dunning cc-pVnZ: H-Kr (heavier need -PP)"),
-    (r"^(aug-)?pecs?-[12]$", (1, 36), False, "pecS-n: second/third-row organic elements"),
-]
+BSE_COVERAGE = {   # basis_set_exchange 0.12 (MolSSI, BSD-3): elements (Z ranges) of each basis
+    "pcsseg-0": ("1-36", ""),
+    "pcsseg-1": ("1-36", ""),
+    "pcsseg-2": ("1-36", ""),
+    "pcsseg-3": ("1-36", ""),
+    "pcsseg-4": ("1-36", ""),
+    "aug-pcsseg-1": ("1-36", ""),
+    "aug-pcsseg-2": ("1-36", ""),
+    "aug-pcsseg-3": ("1-36", ""),
+    "pcseg-1": ("1-36", ""),
+    "pcseg-2": ("1-36", ""),
+    "pcseg-3": ("1-36", ""),
+    "pcs-1": ("1-18", ""),
+    "pcs-2": ("1-18", ""),
+    "pcs-3": ("1-18", ""),
+    "pcj-0": ("1-18", ""),
+    "pcj-1": ("1-18", ""),
+    "pcj-2": ("1-18", ""),
+    "pcj-3": ("1-18", ""),
+    "pcj-4": ("1-18", ""),
+    "aug-pcj-1": ("1-18", ""),
+    "aug-pcj-2": ("1-18", ""),
+    "ccj-pvdz": ("1-2,5-10", ""),
+    "ccj-pvtz": ("1-2,5-10", ""),
+    "ccj-pvqz": ("1-2,5-10", ""),
+    "6-31g": ("1-36", ""),
+    "6-31g(d)": ("1-36", ""),
+    "6-31g*": ("1-36", ""),
+    "6-31g(d,p)": ("1-36", ""),
+    "6-31g**": ("1-36", ""),
+    "6-31+g(d)": ("1-18", ""),
+    "6-31+g*": ("1-18", ""),
+    "6-31+g(d,p)": ("1-18", ""),
+    "6-31+g**": ("1-18", ""),
+    "6-31++g(d,p)": ("1-18", ""),
+    "6-311g(d,p)": ("1-20,31-36,53", ""),
+    "6-311g**": ("1-20,31-36,53", ""),
+    "6-311+g(d,p)": ("1-20", ""),
+    "6-311++g(d,p)": ("1,3-20", ""),
+    "6-311+g(2d,p)": ("1-20", ""),
+    "6-311++g(2d,2p)": ("1,3-20", ""),
+    "6-31g-j": ("1,6-8", ""),
+    "6-311g-j": ("1,6-8", ""),
+    "6-31+g(d)-j": ("1,6-8", ""),
+    "6-311+g(d)-j": ("1,6-8", ""),
+    "6-311++g(d,p)-j": ("1,6-8", ""),
+    "def2-svp": ("1-86", "37-86"),
+    "def2-tzvp": ("1-86", "37-86"),
+    "def2-tzvpp": ("1-86", "37-86"),
+    "def2-qzvp": ("1-86", "37-86"),
+    "def2-qzvpp": ("1-86", "37-86"),
+    "def2-tzvpd": ("1-57,72-86", "37-57,72-86"),
+    "def2-svpd": ("1-57,72-86", "37-57,72-86"),
+    "x2c-svpall": ("1-86", ""),
+    "x2c-tzvpall": ("1-86", ""),
+    "x2c-tzvpall-s": ("1-86", ""),
+    "x2c-qzvpall": ("1-86", ""),
+    "x2c-qzvpall-s": ("1-86", ""),
+    "cc-pvdz": ("1-18,20-36", ""),
+    "cc-pvtz": ("1-18,20-36", ""),
+    "cc-pvqz": ("1-18,20-36", ""),
+    "aug-cc-pvdz": ("1-18,21-36", ""),
+    "aug-cc-pvtz": ("1-18,21-36", ""),
+    "iglo-ii": ("1,5-9,13-17", ""),
+    "iglo-iii": ("1,5-9,13-17", ""),
+    "jorge-dzp-dkh": ("1-103", ""),
+    "jorge-tzp-dkh": ("1-103", ""),
+    "sarc-zora-tzvp": ("57-86,89-103", ""),
+    "sarc-dkh-tzvp": ("57-86,89-103", ""),
+    "lanl2dz": ("1,3-57,72-83,92-94", "11-57,72-83,92-94"),
+    "dhf-tzvp": ("37-56,72-86", "37-56,72-86"),
+}
+# ORCA names that differ from the table keys, and ORCA basis sets that are not in the BSE.
+BASIS_ALIASES = {"6-31g*": "6-31g(d)", "6-31g**": "6-31g(d,p)", "6-31+g*": "6-31+g(d)", "6-31+g**": "6-31+g(d,p)",
+                 "6-311g**": "6-311g(d,p)", "6-311+g**": "6-311+g(d,p)", "6-311++g**": "6-311++g(d,p)",
+                 "ma-def2-svp": "def2-svp", "ma-def2-tzvp": "def2-tzvp", "ma-def2-tzvpp": "def2-tzvpp",
+                 "ma-def2-qzvpp": "def2-qzvpp", "zora-def2-tzvp": "def2-tzvp", "dkh-def2-tzvp": "def2-tzvp"}
+# basis sets to suggest when an element is not covered, per stage (filtered by coverage)
+BASIS_SUGGEST = {"opt": ["def2-SVP", "def2-TZVP"], "nmr": ["x2c-TZVPall-s", "Jorge-TZP-DKH", "def2-TZVP"],
+                 "couplings": ["x2c-TZVPall-s", "Jorge-TZP-DKH"], "dp4plus": []}
+
+
+def _zset(text: str) -> set:
+    out = set()
+    for part in filter(None, text.split(",")):
+        a, _, b = part.partition("-")
+        out.update(range(int(a), int(b or a) + 1))
+    return out
+
+
+def _zrange_text(zs) -> str:
+    zs = sorted(zs)
+    if not zs:
+        return "none"
+    parts, s0 = [], zs[0]
+    for a, b in zip(zs, zs[1:] + [None]):
+        if b != a + 1:
+            sym = lambda q: _PT.GetElementSymbol(q)
+            parts.append(sym(s0) if s0 == a else f"{sym(s0)}-{sym(a)}")
+            s0 = b
+    return ", ".join(parts)
+
+
+def coverage(basis: str):
+    """(elements Z, ECP elements Z, note) of a basis from the Basis Set Exchange table, or None if unknown."""
+    b = re.sub(r"\s+", "", basis.strip().lower())
+    b = BASIS_ALIASES.get(b, b)
+    if b not in BSE_COVERAGE:
+        return None
+    els, ecp = BSE_COVERAGE[b]
+    zs, ezs = _zset(els), _zset(ecp)
+    note = f"{basis.strip()}: {_zrange_text(zs)} (Basis Set Exchange)" + (f", ECP for {_zrange_text(ezs)}" if ezs else "")
+    return zs, ezs, note
+
+
+def basis_covers(basis: str, elements) -> list:
+    """Elements of `elements` that `basis` has no functions for ([] = all covered or coverage unknown)."""
+    if (basis or "").strip().lower() in COMPOSITE:
+        lo, hi = COMPOSITE[basis.strip().lower()]
+        return [e for e in elements if not lo <= z(e) <= hi]
+    cov = coverage(basis or "")
+    if cov is None:
+        return []
+    return sorted({e for e in elements if z(e) not in cov[0]}, key=z)
+
+
+def suggest_basis(stage: str, elements) -> list:
+    return [b for b in BASIS_SUGGEST.get(stage, []) if not basis_covers(b, elements)]
+
+
 COMPOSITE = {"r2scan-3c": (1, 86), "b97-3c": (1, 86), "pbeh-3c": (1, 86), "hf-3c": (1, 86),
              "wb97x-3c": (1, 86), "b3lyp-3c": (1, 86)}
 
@@ -673,14 +792,6 @@ def per_element(table: dict, el: str):
         return table[el]
     if "*heavy" in table and z(el) > 36:
         return table["*heavy"]
-    return None
-
-
-def coverage(basis: str):
-    b = basis.strip().lower()
-    for pat, rng, confirmed, note in COVERAGE:
-        if re.search(pat, b):
-            return rng, confirmed, note
     return None
 
 
@@ -707,16 +818,14 @@ def check_stage(stage: str, sec: dict, elements) -> list:
         log(f"  note {stage}: element coverage of '{basis}' is unknown to this script; ORCA will stop if "
             f"an element is missing.")
         return errors
-    (lo, hi), confirmed, note = cov
-    bad = [e for e in els if not lo <= z(e) <= hi and e not in override]
+    zs, _ezs, note = cov
+    bad = [e for e in els if z(e) not in zs and e not in override]
     if bad:
-        msg = (f"{stage}: basis '{basis}' has no functions for {bad} ({note}). Give them a basis with "
-               f"{stage.upper()}['element_basis'] (plus element_ecp or a relativistic method), "
-               f"or use PRESET = 'heavy-x2c' / 'heavy-ecp'.")
-        if confirmed:
-            errors.append(msg)
-        else:
-            log("  WARNING " + msg + " (coverage not confirmed, continuing)")
+        sug = suggest_basis(stage, els)
+        errors.append(f"{stage}: basis '{basis}' has no functions for {bad} ({note}). "
+                      + (f"Use {' or '.join(sug)}, or give " if sug else "Give ")
+                      + f"{bad} their own basis with {stage.upper()}['element_basis'] (plus element_ecp or a "
+                        f"relativistic method), or use PRESET = 'heavy-x2c' / 'heavy-ecp'.")
     heavy = [e for e in els if z(e) > 36]
     if stage == "nmr" and heavy and basis.lower().startswith(("def2", "ma-def2")) and not override:
         log(f"  NOTE nmr: {heavy} will get def2-ECP. Shieldings of the ECP atoms themselves are not "
@@ -4189,7 +4298,7 @@ def write_step_report(cfg, m, error=None, tms=None, res=None, is_ref=False) -> d
             note = "composite method, own basis, H-Rn"
         else:
             cov = coverage(sec["basis"] or "")
-            note = cov[2] + ("" if cov[1] else " (not confirmed)") if cov else "coverage unknown to the script"
+            note = cov[2] if cov else "not in the Basis Set Exchange table: coverage unknown"
         extra = ", ".join(f"{k}: {v}" for k, v in {**sec.get("element_basis", {}),
                                                    **{f"{k} ECP": v for k, v in sec.get("element_ecp", {}).items()}}.items())
         brows.append([stage, f"{meth} {sec['basis']}".strip(), note, extra or "-"])
@@ -4751,7 +4860,14 @@ def _dp4_applies(m) -> bool:
         return False
     if m.single:
         return m.name.startswith("TMS-reference")
-    return all(z(s) <= _DP4_MAX_Z for s in m.syms)
+    return not _dp4_uncovered(m.cfg, m.syms)
+
+
+def _dp4_uncovered(cfg, syms) -> list:
+    """Elements the DP4+ NMR basis (Basis Set Exchange) or the DP4+ statistics (up to Br) do not cover."""
+    _, basis = split_level((cfg.get("dp4plus") or {}).get("nmr_level") or "mPW1PW / 6-31+G(d,p)")
+    bad = set(basis_covers(basis, set(syms))) | {s for s in syms if z(s) > _DP4_MAX_Z}
+    return sorted(bad, key=z)
 
 
 def _rank_nuclei(cfg) -> set:
@@ -4761,8 +4877,8 @@ def _rank_nuclei(cfg) -> set:
 
 
 def _beyond_dp4(mols) -> list:
-    """Elements heavier than Br in any candidate (outside the DP4+ parameterisation)."""
-    return sorted({s for m in mols for s in m.syms if z(s) > _DP4_MAX_Z}, key=z)
+    """Elements of any candidate outside the DP4+ level (its basis set, or the statistics beyond Br)."""
+    return sorted({e for m in mols for e in _dp4_uncovered(m.cfg, m.syms)}, key=z)
 
 
 def hala_row_keys(cfg, mols, rows) -> set:
@@ -4786,7 +4902,8 @@ def _mol_dp4plus(self):
     """Stage 8: NMR at the DP4+ level on every kept conformer (same geometries, same weights)."""
     if not _dp4_applies(self):
         if (self.cfg.get("dp4plus") or {}).get("enabled") and not self.single:
-            log(f"  {self.name}: DP4+ skipped (elements beyond Br are outside the DP4+ parameterisation)")
+            log(f"  {self.name}: DP4+ skipped ({', '.join(_dp4_uncovered(self.cfg, self.syms))} not covered by the "
+                f"DP4+ level: 6-31+G(d,p) has H-Ar in the Basis Set Exchange, the statistics go up to Br)")
         return
     c = dp4_level_cfg(self.cfg)
     jobs = []

@@ -131,10 +131,13 @@ NMR_BASES = [
     ("6-31+G(d,p)", "Pople basis used by DP4+."),
     ("6-311+G(2d,p)", "Pople basis used by CHESHIRE (no iodine)."),
     ("x2c-TZVPall-s", "For heavy atoms with X2C. Use together with 'PBE0 X2C'."),
+    ("Jorge-TZP-DKH", "All-electron, H to Lr. For heavy atoms with a relativistic method (DKH or X2C)."),
 ]
 J_BASES = [
     ("pcJ-1", "Recommended. Made for spin-spin couplings (H to Ar)."),
     ("pcJ-2", "Larger and more accurate, several times slower (H to Ar)."),
+    ("x2c-TZVPall-s", "All-electron, H to Rn: for molecules with Br, I or heavier. Use with 'PBE0 X2C'."),
+    ("Jorge-TZP-DKH", "All-electron, H to Lr, relativistic contraction. Alternative for heavy atoms."),
 ]
 CONFORMER_METHODS = [
     ("rdkit", "RDKit + MMFF  (no extra software)",
@@ -907,11 +910,13 @@ def run_gui() -> None:
         except OSError as e:
             messagebox.showinfo(APP_NAME, f"Could not open it ({e}). It is here:\n{p}")
 
-    def tick_group(parent, vars_, items, other_var, cols=3, other_tip=""):
+    def tick_group(parent, vars_, items, other_var, cols=3, other_tip="", store=None):
         for k, (v, note) in enumerate(items):
             cb = ttk.Checkbutton(parent, text=v, variable=vars_[v], command=lambda: levels_ticked())
             cb.grid(row=k // cols, column=k % cols, sticky="w", padx=(0, 18), pady=1)
             Tip(cb, note)
+            if store is not None:
+                store[v] = cb
         r = (len(items) - 1) // cols + 1
         ttk.Label(parent, text="Other:").grid(row=r, column=0, sticky="e", padx=(0, 4))
         e = ttk.Entry(parent, textvariable=other_var, width=44)
@@ -1063,6 +1068,7 @@ def run_gui() -> None:
             tree.see(str(min(select, len(molecules) - 1)))
         try:
             update_plan()
+            basis_guard()
         except NameError:
             pass
 
@@ -1252,6 +1258,9 @@ def run_gui() -> None:
     t2_canvas.bind("<Configure>", lambda e: t2_canvas.itemconfigure(t2_win, width=e.width))
     t2_canvas.bind_all("<MouseWheel>", lambda e: t2_canvas.yview_scroll(int(-e.delta / 120), "units")
                        if str(nb.select()) == str(t2_outer) else None)
+    GEO_CB, NB_CB = {}, {}
+    elem_note = ttk.Label(t2, style="Hint.TLabel", wraplength=1050, justify="left")
+    elem_note.pack(fill="x", padx=12, pady=(8, 0))
     f = ttk.LabelFrame(t2, text=" Quick choice ")
     f.pack(fill="x", padx=8, pady=8)
     cb_recipe = ttk.Combobox(f, textvariable=V["recipe"], values=[r[0] for r in RECIPES], width=58,
@@ -1282,7 +1291,7 @@ def run_gui() -> None:
     ttk.Label(f, text="Method / basis").grid(row=0, column=0, sticky="nw", padx=(8, 6), pady=3)
     gf = ttk.Frame(f)
     gf.grid(row=0, column=1, columnspan=2, sticky="w", pady=3)
-    tick_group(gf, GEO_V, GEOMETRY, V["geo_other"], cols=3,
+    tick_group(gf, GEO_V, GEOMETRY, V["geo_other"], cols=3, store=GEO_CB,
                other_tip="More geometry levels, separated by commas, written 'method / basis' "
                          "(e.g. 'TPSS D4 / def2-TZVP'). Composite '-3c' methods have their own basis.")
     ttk.Label(f, text="Energy window").grid(row=1, column=0, sticky="w", padx=(8, 6), pady=3)
@@ -1302,7 +1311,7 @@ def run_gui() -> None:
     ttk.Label(f, text="Basis set").grid(row=1, column=0, sticky="nw", padx=(8, 6), pady=3)
     nbf = ttk.Frame(f)
     nbf.grid(row=1, column=1, columnspan=2, sticky="w", pady=3)
-    tick_group(nbf, NB_V, NMR_BASES, V["nb_other"], cols=4,
+    tick_group(nbf, NB_V, NMR_BASES, V["nb_other"], cols=4, store=NB_CB,
                other_tip="More basis sets (ORCA names), separated by commas.")
     ttk.Label(f, text="Nuclei").grid(row=2, column=0, sticky="w", padx=(8, 6), pady=3)
     nf = ttk.Frame(f)
@@ -1335,7 +1344,8 @@ def run_gui() -> None:
     ttk.Label(tf, text="Functional").pack(side="left")
     ttk.Combobox(tf, textvariable=V["tddft_method"], values=TDDFT_METHODS, width=12).pack(side="left", padx=4)
     ttk.Label(tf, text="Basis set").pack(side="left", padx=(8, 0))
-    ttk.Combobox(tf, textvariable=V["tddft_basis"], values=TDDFT_BASES, width=13).pack(side="left", padx=4)
+    cb_tdb = ttk.Combobox(tf, textvariable=V["tddft_basis"], values=TDDFT_BASES, width=13)
+    cb_tdb.pack(side="left", padx=4)
     ttk.Label(tf, text="Excited states").pack(side="left", padx=(8, 0))
     ttk.Spinbox(tf, textvariable=V["nroots"], from_=3, to=100, width=5).pack(side="left", padx=4)
     ttk.Label(tf, text="CAM-B3LYP/def2-TZVP is a common choice; ECD tells enantiomers and diastereomers apart.",
@@ -1367,6 +1377,78 @@ def run_gui() -> None:
               text="Reference: the reference compounds (TMS etc.) are calculated at the same level in the same "
                    "solvent, so shift = sigma(reference) - sigma. Each candidate uses its own solvent(s) from tab 1.").pack(
         anchor="w", padx=12, pady=6)
+
+    guard_busy = [False]
+
+    def candidate_elements() -> list:
+        els = set()
+        for m in molecules:
+            mol = Chem.MolFromSmiles(m.get("smiles") or "")
+            if mol is not None:
+                els |= {a.GetSymbol() for a in Chem.AddHs(mol).GetAtoms()}
+        return sorted(els, key=mod.z)
+
+    def basis_guard(*_):
+        """Grey out every basis set that has no functions for an element of the candidates (element lists from
+        the Basis Set Exchange, in the pipeline's BSE_COVERAGE). Per-element bases of the chosen quick choice
+        (e.g. 'Heavy atoms ... with ECP') count as covering their elements."""
+        if guard_busy[0]:
+            return
+        guard_busy[0] = True
+        try:
+            els = candidate_elements()
+            try:
+                apply_settings(mod, current_settings(), "run")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    cfg = mod.build_config()
+            except Exception:
+                cfg = {}
+
+            def missing(stage, basis):
+                eb = ((cfg.get(stage) or {}).get("element_basis") or {}) if cfg else {}
+                return [e for e in mod.basis_covers(basis, els) if not mod.per_element(eb, e)]
+
+            off = []
+            for items, store, vars_, stage in ((GEOMETRY, GEO_CB, GEO_V, "opt"), (NMR_BASES, NB_CB, NB_V, "nmr")):
+                for v, _note in items:
+                    meth, bas = mod.split_level(v) if stage == "opt" else ("", v)
+                    miss = missing(stage, bas or meth)
+                    cb = store.get(v)
+                    if cb is None:
+                        continue
+                    if miss:
+                        if vars_[v].get():
+                            vars_[v].set(False)
+                        cb.state(["disabled"])
+                        cb.configure(text=f"{v}  (no {', '.join(miss)})")
+                        off.append(v)
+                    else:
+                        cb.state(["!disabled"])
+                        cb.configure(text=v)
+            for var, combo, all_, stage in ((V["j_basis"], cb_jb, [x[0] for x in J_BASES], "couplings"),
+                                            (V["tddft_basis"], cb_tdb, TDDFT_BASES, "tddft")):
+                ok = [b for b in all_ if not missing(stage, b)]
+                combo.configure(values=ok)
+                off += [b for b in all_ if b not in ok]
+                if var.get() in all_ and var.get() not in ok and ok:
+                    var.set(ok[0])
+            if not any(NB_V[v].get() for v in NB_V) and not V["nb_other"].get().strip():
+                first = next((v for v, _ in NMR_BASES if v not in off), None)
+                if first:
+                    NB_V[first].set(True)
+            if not any(GEO_V[v].get() for v in GEO_V) and not V["geo_other"].get().strip():
+                GEO_V[GEOMETRY[0][0]].set(True)
+            heavy = [e for e in els if mod.z(e) > 18]
+            elem_note.configure(
+                text=(f"Elements in your candidates: {', '.join(els)}.  " if els else "") +
+                     ("Basis sets without functions for them are greyed out (element lists from the Basis Set "
+                      "Exchange)." if off else "Every basis set listed covers them (Basis Set Exchange).") +
+                     (f"  Greyed: {', '.join(off)}." if off else "") +
+                     ("  For heavy atoms pick a 'Heavy atoms' quick choice." if heavy and off else ""),
+                style="Err.TLabel" if off else "Hint.TLabel")
+            levels_ticked()
+        finally:
+            guard_busy[0] = False
 
     def recipe_changed(*_):
         key, note = RECIPE_BY_LABEL.get(V["recipe"].get(), (None, ""))
@@ -1441,6 +1523,7 @@ def run_gui() -> None:
                 V["recipe"].set(RECIPES[-1][0])
 
     V["recipe"].trace_add("write", recipe_changed)
+    V["recipe"].trace_add("write", basis_guard)
     for k in ("geometry", "nmr_method", "nmr_basis", "j_method", "j_basis"):
         V[k].trace_add("write", level_changed)
     recipe_note.configure(text=RECIPE_BY_LABEL.get(V["recipe"].get(), (None, ""))[1])
@@ -3284,6 +3367,7 @@ def run_gui() -> None:
     refresh_tree(select=0)
     load_editor()
     update_plan()
+    basis_guard()
     check_paths()
     check_mem()
     root.mainloop()

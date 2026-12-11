@@ -185,3 +185,12 @@ taken from the DP4+App parameter bank (MIT licence).
   are left out, because a scalar calculation misses their spin-orbit (HALA) shift. They are marked
   "not used in ranking" in the Excel sheet and listed in the appendix. `HEAVY_ATOMS["exclude_from_stats"]` sets
   which flags are left out (default alpha).
+
+## Basis-set check from the Basis Set Exchange (added 2026-12-11)
+
+Which elements each basis set covers now comes from the Basis Set Exchange (MolSSI, basis_set_exchange 0.12,
+BSD-3 licence), stored in the script as `BSE_COVERAGE`; nothing extra to install. The window reads the SMILES of
+all candidates and greys out every basis set (geometry, NMR, J, TD-DFT) that has no functions for one of their
+elements, e.g. "pcSseg-2 (no I)". Per-element basis sets of a 'Heavy atoms' quick choice count as covering.
+The script itself also refuses to start when a stage's basis misses an element, and names a basis that would work.
+DP4+ uses 6-31+G(d,p), which covers H-Ar only, so molecules with Br or heavier are ranked with DP4.
