@@ -43,6 +43,9 @@ def write(path, vals, what):
         for i in range(0, len(flat), 6):
             fh.write(" ".join(f"{v:13.5E}" for v in flat[i:i + 6]) + "\n")
 
-write(f"{base}.eldens.cube", rho, "density")
-write(f"{base}.scfp.esp.cube", esp, "esp")
-print("fake orca_plot wrote", f"{base}.eldens.cube", f"{base}.scfp.esp.cube")
+# like ORCA 6.1: one plot per "11"; the ESP plot keeps the output name of the density plot (<base>.eldens.cube)
+for k, a in enumerate(ans):
+    if a == "11":
+        typ = ans[max(i for i in range(k) if ans[i] == "1" and i + 1 < k) + 1]
+        write(f"{base}.eldens.cube", esp if typ == "43" else rho, "esp" if typ == "43" else "density")
+        print("fake orca_plot wrote", f"{base}.eldens.cube", "(ESP)" if typ == "43" else "(density)")

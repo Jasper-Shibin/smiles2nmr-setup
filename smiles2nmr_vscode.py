@@ -3922,15 +3922,55 @@ def _trilinear(vol, idx):
     return np.where(inside, out, 0.0)
 
 
+def _orca_plot_session(cfg, tool, job: Path, script: str, what: str, logname: str):
+    """One orca_plot session fed from stdin. Returns the cube file it wrote (newest *.cube made in this session)."""
+    cmd = [str(tool), "nmr.gbw", "-i"]
+    if tool.suffix == ".py":
+        cmd = [sys.executable] + cmd
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    t0 = time.time()
+    before = {f: f.stat().st_mtime for f in job.glob("*.cube")}
+    new = lambda: sorted((f for f in job.glob("*.cube") if f.stat().st_mtime > before.get(f, 0) and
+                          f.stat().st_mtime >= t0 - 1), key=lambda f: f.stat().st_mtime)
+    with open(job / logname, "w") as out:
+        proc = subprocess.Popen(cmd, cwd=str(job), stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
+                                text=True, **kw)
+        try:
+            proc.stdin.write(script)
+            proc.stdin.close()
+        except OSError:
+            pass
+        last, still = None, 0
+        while proc.poll() is None:   # orca_plot ends at "12"; if it waits for input anyway, stop it once done
+            time.sleep(2)
+            f = new()
+            size = f[-1].stat().st_size if f else None
+            still = still + 1 if size and size == last else 0
+            last = size
+            if still >= 15 or time.time() - t0 > 6 * 3600 or _ABORT.is_set():
+                proc.kill()
+                proc.wait()
+    f = new()
+    if not f:
+        raise RuntimeError(f"orca_plot did not write the {what} cube file (see {job / logname})")
+    log(f"  done  {what} grid ({_hms(time.time() - t0)})")
+    return f[-1]
+
+
 def esp_cubes(cfg, job: Path, grid: int = 80) -> tuple:
-    """Runs orca_plot on <job>/nmr.gbw (density + ESP cube files). Re-uses cube files that already exist."""
-    def found():
-        d = sorted(job.glob("*eldens*.cube"))
-        e = sorted(job.glob("*esp*.cube"))
-        return (d[0] if d else None), (e[0] if e else None)
-    dens, esp = found()
-    if dens and esp:
+    """orca_plot on <job>/nmr.gbw: density cube, then ESP cube, in two separate sessions (ORCA 6.1 keeps the
+    density's output name for the ESP plot), renamed to nmr_density.cube / nmr_esp.cube. Re-used if present."""
+    dens, esp = job / "nmr_density.cube", job / "nmr_esp.cube"
+    if dens.is_file() and esp.is_file():
         return dens, esp
+    old = job / "nmr.eldens.cube"        # left by the first version: there the ESP overwrote the density cube
+    if not esp.is_file() and old.is_file():
+        try:
+            if float(read_cube(old)[0].min()) < 0:     # a density is never negative, so this is the ESP
+                old.replace(esp)
+                log(f"  (re-using the ESP grid already computed in {old})")
+        except Exception:
+            pass
     gbw = job / "nmr.gbw"
     if not gbw.is_file():
         raise FileNotFoundError(f"{gbw} is missing")
@@ -3939,38 +3979,18 @@ def esp_cubes(cfg, job: Path, grid: int = 80) -> tuple:
     tool = _orca_tool(cfg, "orca_plot")
     if tool is None:
         raise FileNotFoundError("orca_plot was not found next to ORCA")
-    # orca_plot menu (ORCA 6): 4 grid, 5 format -> 7 cube, 1 type -> 2 density (y = use nmr.scfp),
-    # 11 generate; 1 type -> 43 ESP of density nmr.scfp, 11 generate; 12 exit.
-    script = f"4\n{grid}\n5\n7\n1\n2\ny\n11\n1\n43\nnmr.scfp\n11\n12\n"
-    cmd = [str(tool), "nmr.gbw", "-i"]
-    if tool.suffix == ".py":
-        cmd = [sys.executable] + cmd
-    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    # orca_plot menu (ORCA 6.1, checked on a real run): 4 grid intervals, 5 format -> 7 cube,
+    # 1 type -> 2 SCF density (y = use nmr.scfp), 11 generate, 12 exit;  1 type -> 43 ESP of density nmr.scfp.
     with _ORCA_SLOTS:
-        t0 = time.time()
-        log(f"  START  ESP grid (orca_plot, {grid}^3 points) in {job}")
-        with open(job / "orca_plot.log", "w") as out:
-            proc = subprocess.Popen(cmd, cwd=str(job), stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
-                                    text=True, **kw)
-            try:
-                proc.stdin.write(script)
-                proc.stdin.close()
-            except OSError:
-                pass
-            last, still = None, 0
-            while proc.poll() is None:       # orca_plot can wait for input forever: stop it once the ESP is written
-                time.sleep(2)
-                d, e = found()
-                size = e.stat().st_size if e else None
-                still = still + 1 if size and size == last else 0
-                last = size
-                if (d and e and still >= 3) or time.time() - t0 > 3 * 3600 or _ABORT.is_set():
-                    proc.kill()
-                    proc.wait()
-    dens, esp = found()
-    if not (dens and esp):
-        raise RuntimeError(f"orca_plot did not write both cube files (see {job / 'orca_plot.log'})")
-    log(f"  done  ESP grid ({_hms(time.time() - t0)})")
+        log(f"  START  ESP grid (orca_plot, {grid}^3 points; the ESP part can take an hour on one core) in {job}")
+        if not dens.is_file():
+            f = _orca_plot_session(cfg, tool, job, f"4\n{grid}\n5\n7\n1\n2\ny\n11\n12\n", "density",
+                                   "orca_plot_density.log")
+            f.replace(dens)
+        if not esp.is_file():
+            f = _orca_plot_session(cfg, tool, job, f"4\n{grid}\n5\n7\n1\n43\nnmr.scfp\n11\n12\n", "ESP",
+                                   "orca_plot_esp.log")
+            f.replace(esp)
     return dens, esp
 
 
@@ -4418,7 +4438,7 @@ def action_selftest() -> int:
     else:
         _check(checks, "TD-DFT UV-Vis table read", False, "no finished td.out")
     res = root / "results"
-    pl = sorted((root / DIR_NMR).glob("c*/orca_plot.log"))
+    pl = sorted((root / DIR_NMR).glob("c*/orca_plot_*.log"))
     _check(checks, "ESP map (orca_plot density + ESP cubes)", (res / "esp.csv").exists(),
            str(res / "Test-ethyl-acetate_ESP.png") if (res / "esp.csv").exists() else
            (f"no cube files; see {pl[0]}" if pl else "orca_plot was not run (no finished nmr.out / nmr.gbw?)"))
