@@ -99,6 +99,8 @@ elif "FREQ" in kw:
         print(f"  {k + 6:2d}:   {300 + 2900 * k / (3 * n - 6):10.2f}   {abs(rng.normal(8, 4)):11.6f}   0.749994")
     print()
 elif "NMR" in kw:
+    Path(f"{base}.gbw").write_bytes(b"fake gbw")
+    Path(f"{base}.densities").write_bytes(b"fake densities")
     REQ = set(re.findall(r"Nuclei = all (\w+)", text)) or {"H", "C"}
     e = -100.5
     print(f"FINAL SINGLE POINT ENERGY      {e:.12f}")

@@ -262,12 +262,18 @@ DP4 = {"C": (2.306, 11.38), "H": (0.185, 14.18)}
 # orbitals  HOMO/LUMO energies and gap, dipole moment, Mulliken and Loewdin charges, read from the NMR jobs
 #         (no extra jobs). With Multiwfn (free, http://sobereva.com/multiwfn/) the window can open orbitals.
 # All spectra are Boltzmann-weighted over the same conformers as the NMR shifts.
+# esp_map  electrostatic potential mapped on the electron-density surface (red = electron-rich, blue =
+#         electron-poor), for the most populated conformer of each candidate at the NMR level. No new ORCA job:
+#         ORCA's orca_plot (next to orca.exe) reads 4_NMR\<conf>\nmr.gbw. A few minutes per molecule
+#         (esp_grid points per side; 80 is fine, 100 for publication). esp_iso = density of the surface (a.u.).
+#         Turn it on and press Run again after a finished run: the finished ORCA jobs are re-used.
 PROPERTIES = {
     "ir": True, "ir_scale": 1.0, "ir_fwhm": 20.0,          # scale factor for frequencies; line width cm-1
     "raman": False,
     "uv_ecd": False, "tddft_method": "CAM-B3LYP", "tddft_basis": "def2-TZVP", "nroots": 20,
     "uv_sigma_ev": 0.25,                                     # Gaussian half-width (1/e) of UV/ECD bands, eV
     "orbitals": True,
+    "esp_map": False, "esp_grid": 80, "esp_iso": 0.001,
 }
 
 # One PDF with everything (WORKING_DIR\report.pdf): settings, tables, structures and all pictures.
@@ -3517,7 +3523,8 @@ EV_CM = 8065.544
 
 def props(cfg) -> dict:
     p = {"ir": False, "raman": False, "uv_ecd": False, "orbitals": False, "ir_scale": 1.0, "ir_fwhm": 20.0,
-         "tddft_method": "CAM-B3LYP", "tddft_basis": "def2-TZVP", "nroots": 20, "uv_sigma_ev": 0.25}
+         "tddft_method": "CAM-B3LYP", "tddft_basis": "def2-TZVP", "nroots": 20, "uv_sigma_ev": 0.25,
+         "esp_map": False, "esp_grid": 80, "esp_iso": 0.001}
     p.update(cfg.get("properties") or {})
     return p
 
@@ -3748,7 +3755,7 @@ def _weighted(rows_w, getter):
 def properties_report(cfg, m) -> dict:
     """IR / Raman / UV / ECD / orbitals for one molecule. Writes CSVs and PNGs into results."""
     p = props(cfg)
-    if m.single or not any(p[k] for k in ("ir", "raman", "uv_ecd", "orbitals")):
+    if m.single or not any(p[k] for k in ("ir", "raman", "uv_ecd", "orbitals", "esp_map")):
         return {}
     res = m.d("results")
     key = "G_Eh" if cfg["opt"]["energy"] == "gibbs" else "E_el_Eh"
@@ -3842,7 +3849,269 @@ def properties_report(cfg, m) -> dict:
                             f"frontier orbitals\n{m.name} ({best[0]}, NMR level)")
             out["orbitals"] = {"conf": best[0], **{k: o[k] for k in ("homo", "lumo", "gap", "dipole")},
                                "levels": o["levels"]}
+    if p["esp_map"]:
+        best = max(rw, key=lambda t: t[1])[0]["conf"] if rw else None
+        if best and terminated_normally(m.root / DIR_NMR / best / "nmr.out"):
+            try:
+                out["esp"] = esp_map(cfg, m, best)
+            except Exception as e:
+                log(f"  (ESP map of {m.name} could not be made: {e})")
     return out
+
+
+# ================================================================================ ESP maps
+# The electrostatic potential (ESP) on the 0.001 a.u. electron-density surface, from the wavefunction the NMR
+# job already saved (4_NMR\<conf>\nmr.gbw + nmr.densities): no new ORCA calculation. ORCA's own orca_plot
+# (next to orca.exe) writes two cube files, density and ESP; the picture is drawn here with numpy and
+# matplotlib only (ray casting through the density grid), so nothing else has to be installed.
+HARTREE_KCAL = 627.5095
+
+
+def _orca_tool(cfg, name: str):
+    d = Path(cfg["orca"]["command"]).parent
+    for c in ((name + ".exe", name + ".bat") if os.name == "nt" else (name,)) + (name + ".py",):
+        if (d / c).is_file():
+            return d / c
+    return None
+
+
+def read_cube(path: Path):
+    """Gaussian cube file -> (values[nx,ny,nz], origin (bohr), step vectors 3x3 (bohr), atoms [(Z, xyz)])."""
+    with open(path) as fh:
+        fh.readline(); fh.readline()
+        t = fh.readline().split()
+        nat, origin = int(t[0]), np.array([float(v) for v in t[1:4]])
+        n, axes = [], []
+        for _ in range(3):
+            t = fh.readline().split()
+            n.append(int(t[0]))
+            axes.append([float(v) for v in t[1:4]])
+        axes = np.array(axes)
+        if any(k < 0 for k in n):               # negative count = Angstrom
+            n = [abs(k) for k in n]
+            axes, origin = axes / 0.529177210903, origin / 0.529177210903
+        atoms = []
+        for _ in range(abs(nat)):
+            t = fh.readline().split()
+            atoms.append((int(float(t[0])), np.array([float(v) for v in t[2:5]])))
+        if nat < 0:
+            fh.readline()                        # orbital-number line
+        data = np.array(fh.read().split(), dtype=float)
+    return data[:n[0] * n[1] * n[2]].reshape(n), origin, axes, atoms
+
+
+def _trilinear(vol, idx):
+    """vol[nx,ny,nz] at fractional grid indices idx[...,3]; outside the grid -> 0."""
+    n = np.array(vol.shape)
+    inside = np.all((idx >= 0) & (idx <= n - 1), axis=-1)
+    i = np.clip(idx, 0, n - 1 - 1e-9)
+    i0 = np.floor(i).astype(int)
+    f = i - i0
+    i1 = np.minimum(i0 + 1, n - 1)
+    out = 0.0
+    for dx in (0, 1):
+        x = i1[..., 0] if dx else i0[..., 0]
+        wx = f[..., 0] if dx else 1 - f[..., 0]
+        for dy in (0, 1):
+            y = i1[..., 1] if dy else i0[..., 1]
+            wy = f[..., 1] if dy else 1 - f[..., 1]
+            for dz in (0, 1):
+                z = i1[..., 2] if dz else i0[..., 2]
+                wz = f[..., 2] if dz else 1 - f[..., 2]
+                out = out + vol[x, y, z] * wx * wy * wz
+    return np.where(inside, out, 0.0)
+
+
+def esp_cubes(cfg, job: Path, grid: int = 80) -> tuple:
+    """Runs orca_plot on <job>/nmr.gbw (density + ESP cube files). Re-uses cube files that already exist."""
+    def found():
+        d = sorted(job.glob("*eldens*.cube"))
+        e = sorted(job.glob("*esp*.cube"))
+        return (d[0] if d else None), (e[0] if e else None)
+    dens, esp = found()
+    if dens and esp:
+        return dens, esp
+    gbw = job / "nmr.gbw"
+    if not gbw.is_file():
+        raise FileNotFoundError(f"{gbw} is missing")
+    if not (job / "nmr.densities").is_file():
+        log(f"  (note: {job / 'nmr.densities'} is missing; orca_plot may not find the SCF density)")
+    tool = _orca_tool(cfg, "orca_plot")
+    if tool is None:
+        raise FileNotFoundError("orca_plot was not found next to ORCA")
+    # orca_plot menu (ORCA 6): 4 grid, 5 format -> 7 cube, 1 type -> 2 density (y = use nmr.scfp),
+    # 11 generate; 1 type -> 43 ESP of density nmr.scfp, 11 generate; 12 exit.
+    script = f"4\n{grid}\n5\n7\n1\n2\ny\n11\n1\n43\nnmr.scfp\n11\n12\n"
+    cmd = [str(tool), "nmr.gbw", "-i"]
+    if tool.suffix == ".py":
+        cmd = [sys.executable] + cmd
+    kw = {"creationflags": 0x08000000} if os.name == "nt" else {}
+    with _ORCA_SLOTS:
+        t0 = time.time()
+        log(f"  START  ESP grid (orca_plot, {grid}^3 points) in {job}")
+        with open(job / "orca_plot.log", "w") as out:
+            proc = subprocess.Popen(cmd, cwd=str(job), stdin=subprocess.PIPE, stdout=out, stderr=subprocess.STDOUT,
+                                    text=True, **kw)
+            try:
+                proc.stdin.write(script)
+                proc.stdin.close()
+            except OSError:
+                pass
+            last, still = None, 0
+            while proc.poll() is None:       # orca_plot can wait for input forever: stop it once the ESP is written
+                time.sleep(2)
+                d, e = found()
+                size = e.stat().st_size if e else None
+                still = still + 1 if size and size == last else 0
+                last = size
+                if (d and e and still >= 3) or time.time() - t0 > 3 * 3600 or _ABORT.is_set():
+                    proc.kill()
+                    proc.wait()
+    dens, esp = found()
+    if not (dens and esp):
+        raise RuntimeError(f"orca_plot did not write both cube files (see {job / 'orca_plot.log'})")
+    log(f"  done  ESP grid ({_hms(time.time() - t0)})")
+    return dens, esp
+
+
+def _principal_frame(atoms):
+    xyz = np.array([a[1] for a in atoms])
+    c = xyz.mean(axis=0)
+    w, v = np.linalg.eigh(np.cov((xyz - c).T) if len(xyz) > 2 else np.eye(3))
+    R = v[:, ::-1].T                      # rows: longest, middle, shortest axis -> view along the shortest
+    if np.linalg.det(R) < 0:
+        R[2] *= -1
+    return R, c
+
+
+def _rot(axis, deg):
+    a = np.radians(deg)
+    c, s = np.cos(a), np.sin(a)
+    if axis == "x":
+        return np.array([[1, 0, 0], [0, c, -s], [0, s, c]])
+    return np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+
+
+def esp_render(dens_cube, esp_cube, iso: float = 0.001, views=((0, "y"), (90, "y"), (90, "x"), (180, "y")),
+               px: int = 420):
+    """Ray-casts the iso-density surface. Returns [(rgb-less data: esp[h,w] in kcal/mol (nan = background),
+    shade[h,w])] per view, and all surface ESP values (kcal/mol)."""
+    rho, o, ax, atoms = read_cube(dens_cube)
+    v, o2, ax2, _ = read_cube(esp_cube)
+    if v.shape != rho.shape:
+        raise ValueError("density and ESP grids differ")
+    inv = np.linalg.inv(ax.T)
+    R0, c = _principal_frame(atoms) if atoms else (np.eye(3), o + ax.sum(0) * np.array(rho.shape) / 2)
+    pts = np.argwhere(rho >= iso)
+    if not len(pts):
+        raise ValueError(f"no density above {iso} in {dens_cube.name}")
+    world = o + pts @ ax                  # bohr
+    step = float(np.min(np.linalg.norm(ax, axis=1)))
+    out, allv = [], []
+    for deg, axn in views:
+        R = _rot(axn, deg) @ R0
+        loc = (world - c) @ R.T
+        lo, hi = loc.min(0) - 2 * step, loc.max(0) + 2 * step
+        span = max(hi[0] - lo[0], hi[1] - lo[1])
+        mid = (lo + hi) / 2
+        u = np.linspace(mid[0] - span / 2, mid[0] + span / 2, px)
+        w_ = np.linspace(mid[1] + span / 2, mid[1] - span / 2, px)
+        U, W = np.meshgrid(u, w_)
+        ns = int(np.ceil((hi[2] - lo[2]) / (step / 3))) + 1
+        zs = np.linspace(hi[2], lo[2], ns)   # from the viewer into the screen
+        hit = np.full(U.shape, np.nan)
+        prev_val, prev_z = None, None
+        to_idx = lambda P: (P - o) @ inv.T
+        for z in zs:
+            P = c + np.stack([U, W, np.full(U.shape, z)], -1) @ R
+            val = _trilinear(rho, to_idx(P))
+            new = np.isnan(hit) & (val >= iso)
+            if new.any():
+                if prev_val is None:
+                    hit[new] = z
+                else:
+                    t = np.clip((iso - prev_val[new]) / np.maximum(val[new] - prev_val[new], 1e-30), 0, 1)
+                    hit[new] = prev_z + t * (z - prev_z)
+            prev_val, prev_z = val, z
+        m = ~np.isnan(hit)
+        P = c + np.stack([U[m], W[m], hit[m]], -1) @ R
+        e = _trilinear(v, to_idx(P)) * HARTREE_KCAL
+        h = step / 2
+        g = np.stack([_trilinear(rho, to_idx(P + h * d)) - _trilinear(rho, to_idx(P - h * d)) for d in R], -1)
+        nrm = -g / np.maximum(np.linalg.norm(g, axis=-1, keepdims=True), 1e-30)
+        light = np.array([-0.35, 0.45, 0.82])
+        light /= np.linalg.norm(light)
+        shade = np.full(U.shape, np.nan)
+        shade[m] = 0.35 + 0.65 * np.clip(nrm @ light, 0, 1)
+        espimg = np.full(U.shape, np.nan)
+        espimg[m] = e
+        allv.append(e)
+        out.append((espimg, shade))
+    return out, np.concatenate(allv) if allv else np.array([])
+
+
+def esp_limits(values, pct: float = 2.0) -> float:
+    """Symmetric colour range: the larger of the 2nd/98th percentile magnitudes."""
+    if not len(values):
+        return 1.0
+    return float(max(abs(np.percentile(values, pct)), abs(np.percentile(values, 100 - pct)), 1.0))
+
+
+def plot_esp(rows, path: Path, title: str, vlim: float):
+    """rows = [(label, rendered views)]. One row of views per candidate, one shared colour scale (kcal/mol)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import Normalize
+    cmap = plt.get_cmap("RdBu")              # red = negative (electron-rich), blue = positive (electron-poor)
+    norm = Normalize(-vlim, vlim)
+    nv = max(len(r[1]) for r in rows)
+    fig, axs = plt.subplots(len(rows), nv, figsize=(2.6 * nv + 0.9, 2.7 * len(rows) + 0.6), squeeze=False)
+    for i, (label, views) in enumerate(rows):
+        for j in range(nv):
+            a = axs[i][j]
+            a.axis("off")
+            if j >= len(views):
+                continue
+            espimg, shade = views[j]
+            rgb = cmap(norm(np.nan_to_num(espimg)))[..., :3] * np.nan_to_num(shade)[..., None]
+            rgba = np.dstack([rgb, (~np.isnan(espimg)).astype(float)])
+            a.imshow(rgba, interpolation="bilinear")
+            if j == 0:
+                a.set_title(label, loc="left", fontsize=9, weight="bold")
+            if i == len(rows) - 1 and nv == 4:
+                a.text(0.5, -0.04, ("front", "side", "top", "back")[j], transform=a.transAxes, ha="center",
+                       va="top", fontsize=7, color="0.4")
+    sm = plt.cm.ScalarMappable(norm=norm, cmap=cmap)
+    cb = fig.colorbar(sm, ax=axs, fraction=0.025, pad=0.02)
+    cb.set_label("ESP on the 0.001 a.u. density surface (kcal/mol)\nred = electron-rich, blue = electron-poor",
+                 fontsize=8)
+    fig.suptitle(title, fontsize=10)
+    fig.savefig(path, dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+
+def esp_map(cfg, m, conf: str) -> dict:
+    """ESP map of one candidate (conformer conf, NMR level). Writes results/<name>_ESP.png and esp.csv."""
+    p = props(cfg)
+    job = m.root / DIR_NMR / conf
+    dens, esp = esp_cubes(cfg, job, int(p["esp_grid"]))
+    views, vals = esp_render(dens, esp, float(p["esp_iso"]))
+    res = m.d("results")
+    vlim = esp_limits(vals)
+    plot_esp([(m.name, views)], res / f"{m.fname}_ESP.png",
+             f"{m.name}: electrostatic potential ({conf}, NMR level; four views)", vlim)
+    st = {"conf": conf, "min": float(vals.min()), "max": float(vals.max()), "mean": float(vals.mean()),
+          "vlim": vlim, "density_cube": str(dens), "esp_cube": str(esp)}
+    with open(res / "esp.csv", "w", newline="") as fh:
+        wr = csv.writer(fh)
+        wr.writerow(["conformer", "ESP_min_kcal/mol", "ESP_max_kcal/mol", "ESP_mean_kcal/mol", "density_cube",
+                     "esp_cube"])
+        wr.writerow([conf, f"{st['min']:.1f}", f"{st['max']:.1f}", f"{st['mean']:.1f}", dens, esp])
+    log(f"  ESP map: {res / (m.fname + '_ESP.png')}  (surface min {st['min']:.1f}, max {st['max']:.1f} kcal/mol;"
+        f" cube files for Multiwfn/VMD/ChimeraX in {job})")
+    st["views"] = views
+    return st
 
 
 def combined_properties(cfg, results: dict, mols: dict) -> None:
@@ -3868,6 +4137,15 @@ def combined_properties(cfg, results: dict, mols: dict) -> None:
               if (results[n].get("props") or {}).get("orbitals", {}).get("levels")}
         if len(lv) >= 2:
             plot_levels(lv, wd / f"ORBITALS_{tag}.png", f"frontier orbitals in {solv or 'gas phase'}")
+        es = [(n.split("/")[0], results[n]["props"]["esp"]) for n in names
+              if (results[n].get("props") or {}).get("esp")]
+        if len(es) >= 2:
+            try:
+                vlim = max(e["vlim"] for _, e in es)
+                plot_esp([(f"{n} ({e['conf']})", e["views"]) for n, e in es], wd / f"ESP_{tag}.png",
+                         f"Electrostatic potential of the candidates in {solv or 'gas phase'} (one colour scale)", vlim)
+            except Exception as ex:
+                log(f"  (combined ESP picture could not be drawn: {ex})")
 
 
 # ================================================================================ PDF report
@@ -3909,7 +4187,7 @@ def write_pdf_report(cfg, results: dict, mols: dict) -> Path:
                                          if cfg["couplings"]["enabled"] else "off"),
                 f"Solvent model   : {cfg.get('solvation', 'cpcm').upper()}",
                 f"Conformers      : {cfg['conformers']['method']}, up to {cfg['conformers']['max_conformers']}",
-                f"Properties      : " + ", ".join(k for k in ("ir", "raman", "uv_ecd", "orbitals") if p[k]),
+                f"Properties      : " + ", ".join(k for k in ("ir", "raman", "uv_ecd", "orbitals", "esp_map") if p[k]),
                 f"Temperature     : {cfg['temperature']} K", ""]
         if benchmark_mode(cfg):
             head.insert(4, f"Benchmark       : opt {cfg['levels']['opt']}  nmr {cfg['levels']['nmr']}")
@@ -3928,7 +4206,7 @@ def write_pdf_report(cfg, results: dict, mols: dict) -> Path:
         _pdf_text_pages(pdf, plt, "smiles2nmr report", head)
         for img in sorted(wd.glob("candidates_*.png")) + sorted(wd.glob("spectra_*.png")) + \
                 sorted(wd.glob("IR_*.png")) + sorted(wd.glob("UV_*.png")) + sorted(wd.glob("ECD_*.png")) + \
-                sorted(wd.glob("ORBITALS_*.png")):
+                sorted(wd.glob("ORBITALS_*.png")) + sorted(wd.glob("ESP_*.png")):
             _pdf_image_page(pdf, plt, img, img.stem.replace("_", " "))
         for n, r in results.items():
             m = mols[n]
@@ -4022,7 +4300,7 @@ def action_selftest() -> int:
                element_basis={}, element_ecp={})
     COUPLINGS.update(enabled=True, method="PBE0", basis="pcJ-1", aux="AutoAux RIJCOSX", nuclei=["H"])
     PROPERTIES.update(ir=True, raman=True, uv_ecd=True, orbitals=True, tddft_method="PBE0",
-                      tddft_basis="def2-SVP", nroots=6)
+                      tddft_basis="def2-SVP", nroots=6, esp_map=True, esp_grid=40)
     checks = []
     t0 = time.time()
     log("=" * 70)
@@ -4140,6 +4418,10 @@ def action_selftest() -> int:
     else:
         _check(checks, "TD-DFT UV-Vis table read", False, "no finished td.out")
     res = root / "results"
+    pl = sorted((root / DIR_NMR).glob("c*/orca_plot.log"))
+    _check(checks, "ESP map (orca_plot density + ESP cubes)", (res / "esp.csv").exists(),
+           str(res / "Test-ethyl-acetate_ESP.png") if (res / "esp.csv").exists() else
+           (f"no cube files; see {pl[0]}" if pl else "orca_plot was not run (no finished nmr.out / nmr.gbw?)"))
     for f, what in ((res / "shifts.csv", "shift table"), (res / "Test-ethyl-acetate_IR.png", "IR picture"),
                     (res / "Test-ethyl-acetate_UV.png", "UV picture"), (wd / "results_all.xlsx", "Excel workbook"),
                     (wd / "report.pdf", "PDF report")):

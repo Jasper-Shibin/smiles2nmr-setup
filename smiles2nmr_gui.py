@@ -379,6 +379,7 @@ def overrides(s: dict) -> list:
     if pr:
         out.append(("PROPERTIES", {"ir": bool(pr.get("ir", True)), "raman": bool(pr.get("raman", False)),
                                    "uv_ecd": bool(pr.get("uv_ecd", False)), "orbitals": bool(pr.get("orbitals", True)),
+                                   "esp_map": bool(pr.get("esp_map", False)),
                                    "tddft_method": pr.get("tddft_method", "CAM-B3LYP"),
                                    "tddft_basis": pr.get("tddft_basis", "def2-TZVP"),
                                    "nroots": int(pr.get("nroots", 20) or 20)}, "update"))
@@ -465,7 +466,7 @@ def default_settings(mod) -> dict:
         "measured_1h": (getattr(mod, "MEASURED_SPECTRA", {}) or {}).get("1H", "") or "",
         "measured_13c": (getattr(mod, "MEASURED_SPECTRA", {}) or {}).get("13C", "") or "",
         "props": {k: v for k, v in getattr(mod, "PROPERTIES", {}).items()
-                  if k in ("ir", "raman", "uv_ecd", "orbitals", "tddft_method", "tddft_basis", "nroots")},
+                  if k in ("ir", "raman", "uv_ecd", "orbitals", "esp_map", "tddft_method", "tddft_basis", "nroots")},
         "pdf": bool(getattr(mod, "PDF_REPORT", True)),
         "multiwfn": "",
         "dp4plus": bool(getattr(mod, "DP4PLUS", {}).get("enabled", True)),
@@ -810,9 +811,10 @@ def run_gui() -> None:
     RANK_NUC = [("1H and 13C", "H+C"), ("1H only (ignore 13C)", "H"), ("13C only (ignore 1H)", "C")]
     V["rank_nuclei"] = tk.StringVar(value=next((l for l, k in RANK_NUC if k == settings.get("rank_nuclei", "H+C")),
                                                RANK_NUC[0][0]))
-    PR0 = dict({"ir": True, "raman": False, "uv_ecd": False, "orbitals": True, "tddft_method": "CAM-B3LYP",
+    PR0 = dict({"ir": True, "raman": False, "uv_ecd": False, "orbitals": True, "esp_map": False,
+                "tddft_method": "CAM-B3LYP",
                 "tddft_basis": "def2-TZVP", "nroots": 20}, **(settings.get("props") or {}))
-    PB = {k: tk.BooleanVar(value=bool(PR0[k])) for k in ("ir", "raman", "uv_ecd", "orbitals")}
+    PB = {k: tk.BooleanVar(value=bool(PR0[k])) for k in ("ir", "raman", "uv_ecd", "orbitals", "esp_map")}
     V["tddft_method"] = tk.StringVar(value=PR0["tddft_method"])
     V["tddft_basis"] = tk.StringVar(value=PR0["tddft_basis"])
     V["nroots"] = tk.StringVar(value=str(PR0["nroots"]))
@@ -1353,9 +1355,12 @@ def run_gui() -> None:
     ttk.Checkbutton(f, text="Orbitals and charges (free: HOMO/LUMO energies and gap, dipole moment, Mulliken and "
                             "Loewdin charges from the NMR jobs; open the orbitals in Multiwfn from tab 6)",
                     variable=PB["orbitals"]).grid(row=4, column=0, columnspan=4, sticky="w", padx=8, pady=2)
+    ttk.Checkbutton(f, text="ESP map (no extra ORCA job: ORCA's orca_plot reads the NMR wavefunction of the main "
+                            "conformer; a few minutes per candidate; red = electron-rich, blue = electron-poor)",
+                    variable=PB["esp_map"]).grid(row=5, column=0, columnspan=4, sticky="w", padx=8, pady=2)
     ttk.Label(f, text="All spectra are Boltzmann-weighted over the same conformers as the NMR shifts, and drawn for "
                       "each candidate and side by side for candidates in the same solvent.",
-              style="Hint.TLabel", wraplength=1050, justify="left").grid(row=5, column=0, columnspan=4, sticky="w",
+              style="Hint.TLabel", wraplength=1050, justify="left").grid(row=6, column=0, columnspan=4, sticky="w",
                                                                          padx=8, pady=(0, 4))
 
     f = ttk.LabelFrame(t2, text=" Solvent model (all DFT steps) ")
@@ -2144,7 +2149,8 @@ def run_gui() -> None:
             out += [f"==== {d.relative_to(wd).as_posix()}",
                     (d / "results" / "nmr_report.txt").read_text(encoding="utf-8", errors="replace"), ""]
             for fn, title in (("orbitals.csv", "Frontier orbitals and dipole per conformer (NMR level)"),
-                              ("charges.csv", "Atomic charges (most populated conformer)")):
+                              ("charges.csv", "Atomic charges (most populated conformer)"),
+                              ("esp.csv", "Electrostatic potential on the density surface (kcal/mol)")):
                 if (d / "results" / fn).is_file():
                     out += [title, "-" * len(title), table_text(read_csv_rows(d / "results" / fn)), ""]
         res_text.insert("1.0", "\n".join(out) if out else "No results in this working folder yet.")
