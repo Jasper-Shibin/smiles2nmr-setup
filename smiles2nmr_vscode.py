@@ -1515,8 +1515,28 @@ def same_connectivity(mol, syms, coords, tol: float = 0.45) -> bool:
     return bool((bonded == ref).all())
 
 
-def reorder_to_template(mol, syms, coords):
-    """Coords in SMILES atom order, or None if the bonding changed (e.g. during GOAT)."""
+def _chirality_signs(mol, coords) -> np.ndarray:
+    """Sign of the signed volume at every atom with 4 neighbours (neighbours in mol's order)."""
+    out = []
+    for a in mol.GetAtoms():
+        if a.GetDegree() != 4:
+            continue
+        nb = [n.GetIdx() for n in a.GetNeighbors()]
+        out.append(np.sign(np.linalg.det(coords[nb[:3]] - coords[a.GetIdx()])))
+    return np.array(out)
+
+
+def _chirality_signs_one(mol, coords, idx: int) -> float:
+    a = mol.GetAtomWithIdx(idx)
+    nb = [n.GetIdx() for n in a.GetNeighbors()]
+    return np.sign(np.linalg.det(coords[nb[:3]] - coords[idx]))
+
+
+def reorder_to_template(mol, syms, coords, ref=None, max_matches: int = 5000):
+    """Coords in SMILES atom order, or None if the bonding changed (e.g. during GOAT).
+    When the atom order differs and ref (a geometry in SMILES order, e.g. the setup structure) is given,
+    the atom mapping whose 3D handedness agrees with ref at the most atoms is used, so diastereotopic
+    atoms (CH2 protons, ring positions) keep the same labels in every conformer."""
     coords = np.asarray(coords, float)
     if same_connectivity(mol, syms, coords):
         return coords
@@ -1538,10 +1558,57 @@ def reorder_to_template(mol, syms, coords):
         a.SetFormalCharge(0)
         a.SetNoImplicit(True)
     q = Chem.AdjustQueryProperties(tmpl, Chem.AdjustQueryParameters.NoAdjustments())
-    match = raw.GetSubstructMatch(q, useChirality=False)
-    if not match or len(match) != mol.GetNumAtoms() or raw.GetNumBonds() != mol.GetNumBonds():
+    if raw.GetNumBonds() != mol.GetNumBonds():
         return None
-    return coords[list(match)]
+    matches = raw.GetSubstructMatches(q, useChirality=False, uniquify=False, maxMatches=1)
+    if not matches or len(matches[0]) != mol.GetNumAtoms():
+        return None
+    if ref is None:
+        return coords[list(matches[0])]
+    # Heavy atoms are matched first (few symmetric matches), then the H on each atom are put in the order
+    # that gives that atom the same handedness as in ref. Atom-for-atom matching with H would have to try
+    # every methyl rotation (6 per CH3) and can run out of matches before it finds the right one.
+    want = _chirality_signs(mol, np.asarray(ref, float))
+    heavy_t = [a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() != "H"]
+    hq = Chem.RWMol(q)
+    for i in sorted((a.GetIdx() for a in mol.GetAtoms() if a.GetSymbol() == "H"), reverse=True):
+        hq.RemoveAtom(i)
+    raw_heavy = [i for i, s_ in enumerate(syms) if s_ != "H"]
+    rh = Chem.RWMol(raw)
+    for i in sorted((i for i, s_ in enumerate(syms) if s_ == "H"), reverse=True):
+        rh.RemoveAtom(i)
+    hmatches = rh.GetSubstructMatches(hq.GetMol(), useChirality=False, uniquify=False, maxMatches=max_matches)
+    four = [a for a in mol.GetAtoms() if a.GetDegree() == 4]
+    import itertools
+    best, best_bad = None, None
+    for hm in hmatches:
+        perm = [None] * mol.GetNumAtoms()
+        for t, r in zip(heavy_t, hm):
+            perm[t] = raw_heavy[r]
+        ok = True
+        for t in heavy_t:
+            th = [n.GetIdx() for n in mol.GetAtomWithIdx(t).GetNeighbors() if n.GetSymbol() == "H"]
+            rhs = [n.GetIdx() for n in raw.GetAtomWithIdx(perm[t]).GetNeighbors() if n.GetSymbol() == "H"]
+            if len(th) != len(rhs):
+                ok = False
+                break
+            for x, y in zip(th, rhs):
+                perm[x] = y
+        if not ok or None in perm:
+            continue
+        out = coords[perm]
+        for k, a in enumerate(four):                 # fix CH2/CH3 handedness by reordering its H
+            t = a.GetIdx()
+            th = [n.GetIdx() for n in a.GetNeighbors() if n.GetSymbol() == "H"]
+            if len(th) < 2 or _chirality_signs_one(mol, out, t) == want[k]:
+                continue
+            out[[th[0], th[1]]] = out[[th[1], th[0]]]
+        bad = int(np.sum(_chirality_signs(mol, out) != want))
+        if best_bad is None or bad < best_bad:
+            best, best_bad = out, bad
+            if bad == 0:
+                break
+    return best if best is not None else coords[list(matches[0])]
 
 
 def hala_flags(mol, heavy_elements) -> dict:
@@ -1573,7 +1640,9 @@ def _labelled_key(mol3d, idx: int, mirror: bool) -> str:
 
 def stereo_equivalence_groups(mol3d) -> list:
     """Homotopic + enantiotopic atoms averaged; diastereotopic kept apart; CH3 protons always averaged."""
-    ranks = list(Chem.CanonicalRankAtoms(mol3d, breakTies=False))
+    # includeChirality=False: R and S atoms related by a mirror plane (meso, cis rings) must share a rank so
+    # the labelled-key test below can find them enantiotopic; diastereotopic atoms are split by that test.
+    ranks = list(Chem.CanonicalRankAtoms(mol3d, breakTies=False, includeChirality=False))
     by = {}
     for i, r in enumerate(ranks):
         by.setdefault(r, []).append(i)
@@ -1706,6 +1775,20 @@ def stereo_label(smiles: str) -> str:
     return "_".join(parts)
 
 
+def _can_exist(iso) -> bool:
+    """False for stereoisomers that cannot be built in 3D (e.g. trans-fused bridgeheads in camphor)."""
+    if not iso.GetRingInfo().NumRings():
+        return True
+    m = Chem.AddHs(iso)
+    for seed in (42, 7, 2024):
+        p = AllChem.ETKDGv3()
+        p.randomSeed = seed
+        p.maxIterations = 200
+        if AllChem.EmbedMolecule(m, p) == 0:
+            return True
+    return False
+
+
 def expand_stereoisomers(smiles: str, max_isomers: int = 16) -> list:
     """All stereoisomers of the unspecified elements, one per enantiomer pair: [(label, isomeric SMILES)].
     The SMILES keep the atom order of the input, so atom numbers stay the same for every isomer."""
@@ -1718,6 +1801,9 @@ def expand_stereoisomers(smiles: str, max_isomers: int = 16) -> list:
     opts = StereoEnumerationOptions(onlyUnassigned=True, unique=True, maxIsomers=4 * max_isomers + 4)
     seen, out = set(), []
     for iso in EnumerateStereoisomers(m, options=opts):
+        if not _can_exist(iso):
+            log(f"  {Chem.MolToSmiles(iso)}: cannot be built in 3D (impossible in a bridged ring), skipped")
+            continue
         key = Chem.MolToSmiles(iso)
         if key in seen:
             continue
@@ -3212,8 +3298,9 @@ class Molecule:
             notes["energy_unit"] = "Eh (xtb)"
             raw = read_multixyz(f)
             notes["found"] = len(raw)
+            ref = read_multixyz(self.sroot / DIR_SETUP / "input.xyz")[0][2]
             for k, (e, syms, xyz) in enumerate(raw):
-                fixed = reorder_to_template(self.mol, syms, xyz)
+                fixed = reorder_to_template(self.mol, syms, xyz, ref=ref)
                 if fixed is None:
                     log(f"  {self.name}: GOAT structure {k} has different bonding, dropped")
                     notes["dropped_bonding"].append(k + 1)
