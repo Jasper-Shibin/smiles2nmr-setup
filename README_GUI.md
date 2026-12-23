@@ -195,3 +195,12 @@ all candidates and greys out every basis set (geometry, NMR, J, TD-DFT) that has
 elements, e.g. "pcSseg-2 (no I)". Per-element basis sets of a 'Heavy atoms' quick choice count as covering.
 The script itself also refuses to start when a stage's basis misses an element, and names a basis that would work.
 DP4+ uses 6-31+G(d,p), which covers H-Ar only, so molecules with Br or heavier are ranked with DP4.
+
+## Stereoisomers
+
+Each stereoisomer is its own candidate, and conformers are Boltzmann-averaged only within one stereoisomer (they do not interconvert during the conformer search; Cramer, *Essentials of Computational Chemistry*, 2nd ed., sections 2.7 and 3.6.5).
+
+- **Unspecified stereo** (tab 2, Step 2; `STEREO["unspecified"]` in the .py). A SMILES with a stereocentre or C=C whose configuration is not written (`@`/`@@`, `/` `\`) is refused with *Stop and tell me*, because RDKit would otherwise mix all stereoisomers in one conformer set. *Calculate every stereoisomer* makes one candidate per stereoisomer, one of each mirror-image pair (NMR in an achiral solvent cannot tell enantiomers apart), named `<name>_<configuration>`: for example `Cpd_1R_3S` (relative configuration, R*) or `ClBr-cyclohexane_cis-1-4` / `_trans-1-4`. Atom numbers are positions in the SMILES, as everywhere else.
+- **Configuration check.** GOAT, RDKit and optimised structures whose configuration no longer matches the SMILES are dropped and listed in the log and step report.
+- **GOAT.** `FREEZECISTRANS TRUE` is added by default, so C=C outside rings keep their E/Z geometry (the ORCA manual notes they are not frozen otherwise). Tick *keep amide bonds as drawn* (`FREEZEAMIDES`) when amide rotamers show as separate signal sets, and give each rotamer as its own candidate.
+

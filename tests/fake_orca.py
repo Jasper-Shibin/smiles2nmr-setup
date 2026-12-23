@@ -28,6 +28,8 @@ if "GOAT" in kw:
     with open(f"{base}.finalensemble.xyz", "w") as fh:
         for k in range(5):
             c = xyz + (0 if k == 0 else rng.normal(0, 0.05, xyz.shape))
+            if k == 3 and os.environ.get("FAKE_MIRROR"):   # a mirror image: tests the stereo check
+                c = c * np.array([-1.0, 1.0, 1.0])
             s, cc = list(syms), c
             if k == 2:  # scramble H order to exercise the reordering code
                 h = [i for i, a in enumerate(syms) if a == "H"]

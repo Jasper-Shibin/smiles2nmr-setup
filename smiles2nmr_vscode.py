@@ -149,6 +149,26 @@ CONFORMERS = {
     "seed": 42,
 }
 
+# ---- Stereoisomers ------------------------------------------------------------------------------
+# Every stereoisomer is its own candidate; conformers are only averaged within one stereoisomer.
+# unspecified  "stop"   = a SMILES with a stereocentre or C=C whose configuration is not written (@/@@, / \)
+#                         stops the run with a message (otherwise RDKit would mix all stereoisomers in one
+#                         conformer set). "expand" = calculate every stereoisomer instead, one of each
+#                         mirror-image pair (NMR cannot tell enantiomers apart), named <name>_<configuration>,
+#                         e.g. Cpd_1R_3S, Cpd_cis-1-4 (atom numbers = position in the SMILES, relative R*/S*).
+# check        drop (and log) any GOAT / RDKit conformer or optimised structure whose configuration no longer
+#              matches its SMILES.
+# freeze_cistrans / freeze_amides: GOAT keeps C=C outside rings / amide bonds cis or trans as built (ORCA
+#              manual, GOAT section: they are not frozen by default). Tertiary amide rotamers that give two
+#              signal sets are better given as two candidates with freeze_amides = True.
+STEREO = {
+    "unspecified": "stop",      # stop | expand
+    "max_isomers": 16,          # expand: refuse more than this many (per mirror-image pair)
+    "check": True,
+    "freeze_cistrans": True,
+    "freeze_amides": False,
+}
+
 OPT = {                         # geometry + free energy for each conformer
     "method": "r2SCAN-3c",      # functional, or composite method (r2SCAN-3c, B97-3c ...)
     "basis": "",                # leave empty for composite "-3c" methods
@@ -560,6 +580,8 @@ def build_config() -> dict:
         "orca": {"command": ORCA_PATH, "nprocs": 1, "maxcore": int(MAXCORE),
                  "parallel_jobs": max(1, int(MAX_PARALLEL_JOBS))},
         "conformers": copy.deepcopy(CONFORMERS),
+        "stereo": dict({"unspecified": "stop", "max_isomers": 16, "check": True, "freeze_cistrans": True,
+                        "freeze_amides": False}, **(globals().get("STEREO") or {})),
         "opt": copy.deepcopy(OPT),
         "nmr": copy.deepcopy(NMR),
         "couplings": copy.deepcopy(COUPLINGS),
@@ -604,6 +626,7 @@ def build_config() -> dict:
     bad = [el for el in cfg["nmr"]["nuclei"] if el not in REF_COMPOUNDS]
     if bad:
         raise ValueError(f"NMR['nuclei']: no reference compound known for {bad}; use any of {sorted(REF_COMPOUNDS)}")
+    apply_stereo_rules(cfg)
     cfg["base_molecules"] = copy.deepcopy(cfg["molecules"])
     # a list of solvents -> one copy of the molecule per solvent, named <name>_<solvent>
     expanded = {}
@@ -852,8 +875,13 @@ def goat_input(cfg: dict, charge: int, mult: int, xyz_name: str) -> str:
     if cfg["solvent_xtb"]:
         kw += f" ALPB({cfg['solvent_xtb']})"
     s = _header(kw, cfg["orca"]["nprocs"], cfg["orca"]["maxcore"])
-    if c["goat_block"].strip():
-        s += "%goat\n" + "\n".join("  " + l.strip() for l in c["goat_block"].strip().splitlines()) + "\nend\n"
+    lines = [l.strip() for l in c["goat_block"].strip().splitlines() if l.strip()]
+    st = cfg.get("stereo") or {}
+    for key, on in (("FREEZECISTRANS", st.get("freeze_cistrans")), ("FREEZEAMIDES", st.get("freeze_amides"))):
+        if on and not any(l.upper().startswith(key) for l in lines):
+            lines.append(f"{key} TRUE")
+    if lines:
+        s += "%goat\n" + "\n".join("  " + l for l in lines) + "\nend\n"
     return s + f"* xyzfile {charge} {mult} {xyz_name}\n"
 
 
@@ -1580,6 +1608,184 @@ def with_coords(mol, coords):
         conf.SetAtomPosition(i, (float(x), float(y), float(zz)))
     m.AddConformer(conf, assignId=True)
     return m
+
+
+# ================================================================================ stereoisomers
+# Each stereoisomer is its own candidate: conformers are Boltzmann-averaged within one stereoisomer only,
+# because stereoisomers do not interconvert during the conformer search (Cramer, Essentials of Computational
+# Chemistry, 2nd ed., sec. 3.6.5). When the configuration is unknown, every possibility is calculated and
+# compared with experiment (Cramer sec. 2.7); NMR in an achiral solvent cannot tell enantiomers apart, so one
+# of each mirror-image pair is enough (relative configuration, R*/S*).
+def unspecified_stereo(smiles: str) -> list:
+    """Stereo elements of a SMILES that are not specified: ['atom 3', 'double bond 1=2', ...]."""
+    m = Chem.MolFromSmiles(smiles)
+    out = []
+    for si in Chem.FindPotentialStereo(m):
+        if si.specified != Chem.StereoSpecified.Unspecified:
+            continue
+        if si.type == Chem.StereoType.Atom_Tetrahedral:
+            out.append(f"atom {si.centeredOn} ({m.GetAtomWithIdx(si.centeredOn).GetSymbol()})")
+        elif si.type == Chem.StereoType.Bond_Double:
+            b = m.GetBondWithIdx(si.centeredOn)
+            out.append(f"double bond {b.GetBeginAtomIdx()}={b.GetEndAtomIdx()}")
+        else:
+            out.append(f"{si.type} at {si.centeredOn}")
+    return out
+
+
+def _mirror(m):
+    mm = Chem.Mol(m)
+    for a in mm.GetAtoms():
+        t = a.GetChiralTag()
+        if t == Chem.ChiralType.CHI_TETRAHEDRAL_CW:
+            a.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CCW)
+        elif t == Chem.ChiralType.CHI_TETRAHEDRAL_CCW:
+            a.SetChiralTag(Chem.ChiralType.CHI_TETRAHEDRAL_CW)
+    return mm
+
+
+def _ring_cis_trans(m, atoms) -> dict:
+    """cis/trans of the heavy substituents of stereo atoms that share one ring (e.g. 1,4-cyclohexanes)."""
+    out = {}
+    ri = m.GetRingInfo()
+    try:
+        mh = Chem.AddHs(m)
+        p = AllChem.ETKDGv3()
+        p.randomSeed = 7
+        if AllChem.EmbedMolecule(mh, p) != 0:
+            return out
+        xyz = mh.GetConformer().GetPositions()
+    except Exception:
+        return out
+    for ring in ri.AtomRings():
+        st = [a for a in atoms if a in ring]
+        if len(st) != 2:
+            continue
+        c = xyz[list(ring)]
+        cen = c.mean(0)
+        nrm = np.linalg.svd(c - cen)[2][2]
+        side = []
+        for a in st:
+            ex = sorted((n for n in mh.GetAtomWithIdx(a).GetNeighbors() if n.GetIdx() not in ring),
+                        key=lambda n: -n.GetAtomicNum())
+            if len(ex) != 2 or ex[0].GetAtomicNum() == ex[1].GetAtomicNum():
+                break
+            # face of the heavier exocyclic substituent, measured against the other one (works for axial and
+            # equatorial positions alike)
+            side.append(np.sign((xyz[ex[0].GetIdx()] - xyz[ex[1].GetIdx()]) @ nrm))
+        if len(side) == 2:
+            lab = "cis" if side[0] == side[1] else "trans"
+            out[tuple(st)] = lab
+    return out
+
+
+def stereo_label(smiles: str) -> str:
+    """Short, folder-safe name of a configuration, atom numbers = position in the SMILES:
+    1R_3S, 3R_1-2E, cis-1-4 (two ring atoms whose substituents are on the same / opposite face) ..."""
+    from rdkit.Chem import rdCIPLabeler
+    m = Chem.MolFromSmiles(smiles)
+    rdCIPLabeler.AssignCIPLabels(m)
+    rs, plain = {}, []
+    for a in m.GetAtoms():
+        if a.GetChiralTag() in (Chem.ChiralType.CHI_TETRAHEDRAL_CW, Chem.ChiralType.CHI_TETRAHEDRAL_CCW):
+            code = a.GetProp("_CIPCode") if a.HasProp("_CIPCode") else ""
+            if code in ("R", "S"):
+                rs[a.GetIdx()] = code
+            else:
+                plain.append(a.GetIdx())        # no R/S (e.g. r/s of a 1,4-disubstituted ring): use cis/trans
+    parts = [f"{i}{c}" for i, c in sorted(rs.items())]
+    for b in m.GetBonds():
+        if b.HasProp("_CIPCode") and b.GetProp("_CIPCode") in ("E", "Z"):
+            parts.append(f"{b.GetBeginAtomIdx()}-{b.GetEndAtomIdx()}{b.GetProp('_CIPCode')}")
+    for st, lab in _ring_cis_trans(m, plain).items():
+        parts.append(f"{lab}-{'-'.join(str(i) for i in st)}")
+        plain = [i for i in plain if i not in st]
+    for i in plain:
+        a = m.GetAtomWithIdx(i)
+        parts.append(f"{i}{a.GetProp('_CIPCode') if a.HasProp('_CIPCode') else 'x'}")
+    return "_".join(parts)
+
+
+def expand_stereoisomers(smiles: str, max_isomers: int = 16) -> list:
+    """All stereoisomers of the unspecified elements, one per enantiomer pair: [(label, isomeric SMILES)].
+    The SMILES keep the atom order of the input, so atom numbers stay the same for every isomer."""
+    try:
+        from rdkit.Chem.rdEnumerateStereoisomers import EnumerateStereoisomers, StereoEnumerationOptions
+    except ImportError:
+        from rdkit.Chem.EnumerateStereoisomers import EnumerateStereoisomers, StereoEnumerationOptions
+    m = Chem.MolFromSmiles(smiles)
+    nothing_given = not any(si.specified == Chem.StereoSpecified.Specified for si in Chem.FindPotentialStereo(m))
+    opts = StereoEnumerationOptions(onlyUnassigned=True, unique=True, maxIsomers=4 * max_isomers + 4)
+    seen, out = set(), []
+    for iso in EnumerateStereoisomers(m, options=opts):
+        key = Chem.MolToSmiles(iso)
+        if key in seen:
+            continue
+        seen.update({key, Chem.MolToSmiles(_mirror(iso))})   # the mirror image gives the same NMR spectrum
+        out.append(iso)
+    if len(out) > max_isomers:
+        raise ValueError(f"{smiles}: {len(out)} stereoisomers (one per mirror-image pair) is more than "
+                         f"STEREO['max_isomers'] = {max_isomers}. Specify the known centres in the SMILES.")
+    res = []
+    for iso in out:
+        s = Chem.MolToSmiles(iso, canonical=False)
+        lab = stereo_label(s)
+        first = re.match(r"\d+([RS])", lab)
+        if nothing_given and first and first.group(1) == "S":     # show the R* mirror image
+            s = Chem.MolToSmiles(_mirror(iso), canonical=False)
+            lab = stereo_label(s)
+        res.append([lab, s])
+    labs = [r[0] for r in res]
+    for k, r in enumerate(res):
+        if not r[0] or labs.count(r[0]) > 1:
+            r[0] = f"{r[0]}_{k + 1}" if r[0] else f"s{k + 1}"
+    return [tuple(r) for r in res]
+
+
+def apply_stereo_rules(cfg: dict) -> None:
+    """STEREO['unspecified']: 'stop' -> clear error; 'expand' -> one candidate per stereoisomer."""
+    st = cfg["stereo"]
+    new = {}
+    for n, spec in cfg["molecules"].items():
+        smi = spec["smiles"] if isinstance(spec, dict) else spec
+        miss = unspecified_stereo(smi)
+        if not miss:
+            new[n] = spec
+            continue
+        if st.get("unspecified", "stop") != "expand":
+            raise ValueError(
+                f"MOLECULES[{n!r}] = {smi}: the configuration is not given for {', '.join(miss)} (atom numbers = "
+                f"position in the SMILES, from 0).\n  Conformers of different stereoisomers would be mixed. "
+                f"Either write @/@@ (centres) and / \\ (double bonds) in the SMILES, one candidate per "
+                f"stereoisomer, or set STEREO['unspecified'] = 'expand' to calculate every stereoisomer "
+                f"(one of each mirror-image pair).")
+        isos = expand_stereoisomers(smi, int(st.get("max_isomers", 16)))
+        log(f"{n}: {smi} has unspecified stereo ({', '.join(miss)}) -> {len(isos)} stereoisomer(s) "
+            f"(one of each mirror-image pair: NMR cannot tell enantiomers apart; labels are relative, R*/S*):")
+        for lab, s in isos:
+            key = f"{n}_{lab}" if len(isos) > 1 else n
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+", key):
+                key = re.sub(r"[^A-Za-z0-9_.-]", "", key)
+            if key in new or key in cfg["molecules"] and key != n:
+                raise ValueError(f"Two molecules would be called {key}")
+            new[key] = dict(spec, smiles=s) if isinstance(spec, dict) else s
+            log(f"    {key:<34s} {s}")
+    cfg["molecules"] = new
+
+
+def stereo_matches(mol, coords) -> bool:
+    """True if a 3D structure (atoms in the order of mol) has the configuration written in mol's SMILES."""
+    want = Chem.MolToSmiles(Chem.RemoveHs(mol))
+    if want == Chem.MolToSmiles(Chem.RemoveHs(mol), isomericSmiles=False):
+        return True                               # nothing stereo to check
+    m = with_coords(mol, coords)
+    for a in m.GetAtoms():
+        a.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
+    for b in m.GetBonds():
+        b.SetStereo(Chem.BondStereo.STEREONONE)
+    Chem.AssignStereochemistryFrom3D(m)
+    got = Chem.MolToSmiles(Chem.RemoveHs(m))
+    return got == want
 
 
 # ================================================================================ analysis
@@ -2986,6 +3192,12 @@ class Molecule:
         elif c["method"] == "rdkit":
             confs = rdkit_conformers(self.mol, c["rdkit_num_confs"], c["rdkit_prune_rms"],
                                      c["rdkit_window"], c["seed"])
+            if self.cfg["stereo"].get("check", True):
+                bad = [k for k, (_, xyz) in enumerate(confs) if not stereo_matches(self.mol, xyz)]
+                if bad:
+                    log(f"  {self.name}: {len(bad)} RDKit conformer(s) with a different configuration, dropped")
+                    notes.setdefault("dropped_stereo", []).extend(k + 1 for k in bad)
+                    confs = [cf for k, cf in enumerate(confs) if k not in bad]
             notes["energy_unit"] = "kcal/mol (MMFF)"
         elif c["method"] == "goat":
             g = self.d(DIR_CONF, "goat")
@@ -3005,6 +3217,10 @@ class Molecule:
                 if fixed is None:
                     log(f"  {self.name}: GOAT structure {k} has different bonding, dropped")
                     notes["dropped_bonding"].append(k + 1)
+                    continue
+                if self.cfg["stereo"].get("check", True) and not stereo_matches(self.mol, fixed):
+                    log(f"  {self.name}: GOAT structure {k} has a different configuration (stereoisomer), dropped")
+                    notes.setdefault("dropped_stereo", []).append(k + 1)
                     continue
                 confs.append((e if e is not None else float(k), fixed))
             confs.sort(key=lambda t: t[0])
@@ -3066,6 +3282,9 @@ class Molecule:
             geo = read_multixyz(j / "opt.xyz")[0]
             if not same_connectivity(self.mol, geo[1], geo[2]):
                 log(f"  {self.name}/{j.name}: bonding changed during optimisation, dropped")
+                continue
+            if self.cfg["stereo"].get("check", True) and not stereo_matches(self.mol, geo[2]):
+                log(f"  {self.name}/{j.name}: configuration changed during optimisation (stereoisomer), dropped")
                 continue
             recs.append({"conf": j.name, "E": en["electronic"], "G": en["gibbs"],
                          "n_imag": len(en["imaginary"]), "imag": en["imaginary"], "xyz": geo[2], "use": en[key]})
@@ -4628,6 +4847,9 @@ def write_step_report(cfg, m, error=None, tms=None, res=None, is_ref=False) -> d
             L += [f"- structures found: {notes.get('found')}",
                   f"- dropped because the bonding changed: {len(notes.get('dropped_bonding', []))}"
                   + (f" (structures {notes['dropped_bonding']})" if notes.get("dropped_bonding") else ""),
+                  f"- dropped because the configuration changed (another stereoisomer): "
+                  f"{len(notes.get('dropped_stereo', []))}"
+                  + (f" (structures {notes['dropped_stereo']})" if notes.get("dropped_stereo") else ""),
                   f"- sent to DFT (lowest {m.cfg['conformers']['max_conformers']} at most): "
                   f"{notes.get('sent_to_dft', len(confs))}", ""]
         summary["conf_dft"] = len(confs)
