@@ -365,6 +365,8 @@ def overrides(s: dict) -> list:
         ("SPECTRA", {"enabled": True, "mhz": float(s.get("mhz", 400) or 400)}, "update"),
         ("EXCEL_EXPORT", bool(s.get("excel", True)), "set"),
         ("CONFORMERS", {"method": s["conformer_method"], "max_conformers": int(s["max_conformers"])}, "update"),
+        ("STEREO", {"unspecified": s.get("stereo_unspecified", "stop"),
+                    "freeze_amides": bool(s.get("freeze_amides", False))}, "update"),
         ("OPT", {"method": geo_m, "basis": geo_b, "aux": aux_for(geo_b), "window": float(s["energy_window"])},
          "update"),
         ("SOLVATION", s.get("solvation", "cpcm"), "set"),
@@ -451,6 +453,8 @@ def default_settings(mod) -> dict:
                                          ("pcSseg-2", "r2SCAN-3c") and mod.NMR["method"] == "PBE0" else None),
         "conformer_method": mod.CONFORMERS["method"],
         "max_conformers": mod.CONFORMERS["max_conformers"],
+        "stereo_unspecified": (getattr(mod, "STEREO", {}) or {}).get("unspecified", "stop"),
+        "freeze_amides": bool((getattr(mod, "STEREO", {}) or {}).get("freeze_amides", False)),
         "energy_window": mod.OPT["window"],
         "geometry": join_level(mod.OPT["method"], mod.OPT["basis"]),
         "nmr_method": mod.NMR["method"], "nmr_basis": mod.NMR["basis"],
@@ -786,6 +790,8 @@ def run_gui() -> None:
           "measured_1h", "measured_13c",
           "max_conformers", "energy_window", "geometry", "nmr_method", "nmr_basis", "j_method", "j_basis")}
     V["solvation"] = tk.StringVar(value=settings.get("solvation", "cpcm"))
+    V["stereo_unspecified"] = tk.StringVar(value=settings.get("stereo_unspecified", "stop"))
+    V["freeze_amides"] = tk.BooleanVar(value=bool(settings.get("freeze_amides", False)))
     geos0 = settings.get("geometries") or [settings["geometry"]]
     nms0 = settings.get("nmr_methods") or [settings["nmr_method"]]
     nbs0 = settings.get("nmr_bases") or [settings["nmr_basis"]]
@@ -844,6 +850,7 @@ def run_gui() -> None:
             "recipe": RECIPE_BY_LABEL.get(V["recipe"].get(), (None, ""))[0],
             "conformer_method": CONF_BY_LABEL.get(V["conformer_method"].get(), ("rdkit", ""))[0],
             "max_conformers": V["max_conformers"].get(), "energy_window": V["energy_window"].get(),
+            "stereo_unspecified": V["stereo_unspecified"].get(), "freeze_amides": bool(V["freeze_amides"].get()),
             "geometry": (levels_now()[0] or [V["geometry"].get()])[0],
             "nmr_method": (levels_now()[1] or [V["nmr_method"].get()])[0],
             "nmr_basis": (levels_now()[2] or [V["nmr_basis"].get()])[0],
@@ -1287,6 +1294,22 @@ def run_gui() -> None:
     sp.grid(row=2, column=1, sticky="w")
     Tip(sp, "The lowest-energy N conformers go on to DFT. Each one costs an optimisation + frequency job.")
     ttk.Label(f, text="conformers for DFT").grid(row=2, column=2, sticky="w")
+    ttk.Label(f, text="Unspecified stereo").grid(row=3, column=0, sticky="e", padx=8, pady=(6, 2))
+    sf = ttk.Frame(f)
+    sf.grid(row=3, column=1, columnspan=3, sticky="w", pady=(6, 2))
+    ttk.Radiobutton(sf, text="Stop and tell me", value="stop", variable=V["stereo_unspecified"]).pack(side="left")
+    ttk.Radiobutton(sf, text="Calculate every stereoisomer (one of each mirror-image pair)", value="expand",
+                    variable=V["stereo_unspecified"]).pack(side="left", padx=12)
+    ttk.Label(f, text="Each stereoisomer is its own candidate; conformers are averaged only within one. A SMILES "
+                      "without @/@@ or / \\ at a stereocentre or C=C would otherwise mix them. 'Every stereoisomer' "
+                      "adds candidates named e.g. Cpd_cis-1-4 or Cpd_1R_3S (relative configuration). GOAT or "
+                      "optimised structures whose configuration changed are dropped.",
+              style="Hint.TLabel", wraplength=1050, justify="left").grid(row=4, column=0, columnspan=4, sticky="w",
+                                                                         padx=8)
+    cb = ttk.Checkbutton(f, text="GOAT: keep amide bonds as drawn (FREEZEAMIDES; C=C outside rings are always kept)",
+                         variable=V["freeze_amides"])
+    cb.grid(row=5, column=0, columnspan=4, sticky="w", padx=8, pady=(2, 4))
+    Tip(cb, "Use it when amide rotamers show as separate signal sets: give each rotamer as its own candidate.")
 
     f = ttk.LabelFrame(t2, text=" Step 3 - Geometry optimisation + free energy (Boltzmann weights) ")
     f.pack(fill="x", padx=8, pady=4)
@@ -2847,6 +2870,18 @@ def run_gui() -> None:
                 float(s[k])
             except ValueError:
                 P.append(("err", f"{k.replace('_', ' ')}: enter a number."))
+        if s.get("stereo_unspecified", "stop") == "stop":
+            for m in s["molecules"]:
+                mol = Chem.MolFromSmiles(m.get("smiles") or "")
+                if mol is None:
+                    continue
+                miss = [si.centeredOn for si in Chem.FindPotentialStereo(mol)
+                        if si.specified == Chem.StereoSpecified.Unspecified]
+                if miss:
+                    P.append(("err" if for_run else "warn",
+                              f"{m['name']}: stereo not given at atom(s) {', '.join(map(str, miss))}. Write @/@@ "
+                              f"(or / \\ for C=C) in the SMILES, or choose 'Calculate every stereoisomer' "
+                              f"on tab 2."))
         if not Path(s["orca_path"] or "-").is_file():
             P.append(("err" if for_run else "warn", f"orca.exe not found: {s['orca_path']}"))
         elif s["conformer_method"] == "goat" and not any(Path(s["orca_path"]).parent.glob("otool_xtb*")):
