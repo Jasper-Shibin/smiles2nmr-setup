@@ -1532,14 +1532,17 @@ def _chirality_signs_one(mol, coords, idx: int) -> float:
     return np.sign(np.linalg.det(coords[nb[:3]] - coords[idx]))
 
 
-def reorder_to_template(mol, syms, coords, ref=None, max_matches: int = 5000):
+def reorder_to_template(mol, syms, coords, ref=None, max_matches: int = 5000, _checked: bool = False):
     """Coords in SMILES atom order, or None if the bonding changed (e.g. during GOAT).
     When the atom order differs and ref (a geometry in SMILES order, e.g. the setup structure) is given,
     the atom mapping whose 3D handedness agrees with ref at the most atoms is used, so diastereotopic
     atoms (CH2 protons, ring positions) keep the same labels in every conformer."""
     coords = np.asarray(coords, float)
-    if same_connectivity(mol, syms, coords):
-        return coords
+    if not _checked and same_connectivity(mol, syms, coords):
+        if ref is None:
+            return coords
+        out = reorder_to_template(mol, syms, coords + 0.0, ref=ref, max_matches=max_matches, _checked=True)
+        return coords if out is None else out
     from rdkit.Chem import rdDetermineBonds
     block = f"{len(syms)}\n\n" + "\n".join(f"{s} {x:.8f} {y:.8f} {zz:.8f}" for s, (x, y, zz) in zip(syms, coords))
     raw = Chem.MolFromXYZBlock(block)
@@ -3284,6 +3287,11 @@ class Molecule:
                     log(f"  {self.name}: {len(bad)} RDKit conformer(s) with a different configuration, dropped")
                     notes.setdefault("dropped_stereo", []).extend(k + 1 for k in bad)
                     confs = [cf for k, cf in enumerate(confs) if k not in bad]
+            # each conformer is embedded on its own, so the two H of a CH2 (and the two methyls of a CMe2 or
+            # isopropyl group) can come out swapped; put them back in the setup structure's handedness
+            ref = read_multixyz(self.sroot / DIR_SETUP / "input.xyz")[0][2]
+            syms = symbols(self.mol)
+            confs = [(e, reorder_to_template(self.mol, syms, xyz, ref=ref)) for e, xyz in confs]
             notes["energy_unit"] = "kcal/mol (MMFF)"
         elif c["method"] == "goat":
             g = self.d(DIR_CONF, "goat")
@@ -5645,8 +5653,29 @@ def exp_rows(mols: list) -> list:
     rows = []
     done = set()
     heavy = [i for i in range(n) if ref.syms[i] != "H"]
+    hs_of = lambda a: [x.GetIdx() for x in ref.mol.GetAtomWithIdx(a).GetNeighbors() if x.GetSymbol() == "H"]
+    # The two methyls of a CMe2 / isopropyl group that are not equivalent: which atom number is which methyl
+    # depends on the 3D build, so (like CH2 a/b) they get one a/b pair, matched in order of shift.
+    me_pair = {}
+    for c in heavy:
+        mes = [x.GetIdx() for x in ref.mol.GetAtomWithIdx(c).GetNeighbors()
+               if x.GetSymbol() == "C" and len(hs_of(x.GetIdx())) == 3 and x.GetDegree() == 4]
+        if len(mes) == 2 and not same_everywhere(*mes):
+            me_pair[mes[0]] = me_pair[mes[1]] = sorted(mes)
+
+    def pair_rows(prefix, nuc, atoms, grp, what):
+        for part in range(2):
+            rows.append({"key": prefix + ",".join(map(str, grp)) + "ab"[part], "nucleus": nuc, "atoms": atoms,
+                         "part": part, "nparts": 2,
+                         "label": f"{what} " + ", ".join(map(str, grp)) + " (" + "ab"[part] + ")"})
+
     for i in heavy:
         if ref.syms[i] != "C" or i in done:
+            continue
+        if i in me_pair:
+            grp = me_pair[i]
+            done.update(grp)
+            pair_rows("C", "C", grp, grp, "C")
             continue
         grp = [j for j in heavy if ref.syms[j] == "C" and j not in done and (j == i or same_everywhere(i, j))]
         done.update(grp)
@@ -5656,8 +5685,12 @@ def exp_rows(mols: list) -> list:
     for i in heavy:
         if ref.syms[i] != "C" or i in done:
             continue
-        hs_of = lambda a: [x.GetIdx() for x in ref.mol.GetAtomWithIdx(a).GetNeighbors() if x.GetSymbol() == "H"]
         if not hs_of(i):
+            continue
+        if i in me_pair:
+            grp = me_pair[i]
+            done.update(grp)
+            pair_rows("H@C", "H", [h for j in grp for h in hs_of(j)], grp, "3H on C")
             continue
         grp = [j for j in heavy if ref.syms[j] == "C" and j not in done and hs_of(j) and
                (j == i or same_everywhere(i, j))]
@@ -5705,7 +5738,8 @@ def write_exp_sheet(cfg, groups: dict, results: dict) -> Path:
             "   Atom numbers are the ones in the picture (heavy atoms in SMILES order, starting at 0).",
             "2. Type your measured shift (ppm) in the yellow column. Leave a row empty if you do not know it.",
             "   'C 2, 6' = two carbons that are equivalent in every candidate: one value for both.",
-            "   '(a)' and '(b)' = two different protons on the same CH2: enter both shifts in any order.",
+            "   '(a)' and '(b)' = two different protons on the same CH2, or the two methyls of a CMe2 or isopropyl",
+            "   group: enter both shifts in any order (they are matched in order of shift).",
             "   OH / NH protons have no row: DP4+ leaves exchangeable protons out.",
             "   Candidates with different bonding (constitutional isomers) get one block each: enter the measured",
             "   shifts in every block as you assign them to that structure. An empty block is filled automatically",
