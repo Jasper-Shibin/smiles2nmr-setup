@@ -1,0 +1,1566 @@
+{
+ "source": "DELTA50: Cohen, Wood, Lam, Buevich, Sherer, Reibarkh, Williamson, Martin, Molecules 2023, 28, 2449, https://doi.org/10.3390/molecules28062449 (CC BY 4.0). 1H and 13C in CDCl3, 600 MHz, TMS = 0 ppm.",
+ "atoms": "0-based position of the carbon in the SMILES; H rows name the carbon that carries the H. One row per symmetry-distinct signal; two shifts = two positions with the same bonding but different shifts (the H of a =CH2, or cis and trans CH3 groups), matched in order of shift.",
+ "molecules": [
+  {
+   "name": "01-nitromethane",
+   "title": "Nitromethane",
+   "smiles": "C[N+](=O)[O-]",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [62.49]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [4.33],
+     "n": 3
+    }
+   ]
+  },
+  {
+   "name": "02-nitroethane",
+   "title": "Nitroethane",
+   "smiles": "CC[N+](=O)[O-]",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [12.31]
+    },
+    {
+     "atoms": [1],
+     "shift": [70.47]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [1.59],
+     "n": 3
+    },
+    {
+     "atoms": [1],
+     "shift": [4.42],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "03-acetaldehyde",
+   "title": "Acetaldehyde",
+   "smiles": "CC=O",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [30.99]
+    },
+    {
+     "atoms": [1],
+     "shift": [199.97]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [2.21],
+     "n": 3
+    },
+    {
+     "atoms": [1],
+     "shift": [9.8],
+     "n": 1
+    }
+   ]
+  },
+  {
+   "name": "04-oxirane",
+   "title": "Oxirane",
+   "smiles": "C1CO1",
+   "C": [
+    {
+     "atoms": [0, 1],
+     "shift": [40.94]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 1],
+     "shift": [2.69],
+     "n": 4
+    }
+   ]
+  },
+  {
+   "name": "05-acetonitrile",
+   "title": "Acetonitrile",
+   "smiles": "CC#N",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [1.89]
+    },
+    {
+     "atoms": [1],
+     "shift": [116.33]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [2.01],
+     "n": 3
+    }
+   ]
+  },
+  {
+   "name": "06-cyclopropane",
+   "title": "Cyclopropane",
+   "smiles": "C1CC1",
+   "C": [
+    {
+     "atoms": [0, 1, 2],
+     "shift": [-3.15]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 1, 2],
+     "shift": [0.25],
+     "n": 6
+    }
+   ]
+  },
+  {
+   "name": "07-acetone",
+   "title": "Acetone",
+   "smiles": "CC(C)=O",
+   "C": [
+    {
+     "atoms": [1],
+     "shift": [206.93]
+    },
+    {
+     "atoms": [0, 2],
+     "shift": [30.94]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 2],
+     "shift": [2.17],
+     "n": 6
+    }
+   ]
+  },
+  {
+   "name": "08-oxetane",
+   "title": "Oxetane",
+   "smiles": "C1COC1",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [22.35]
+    },
+    {
+     "atoms": [1, 3],
+     "shift": [72.55]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [2.7],
+     "n": 2
+    },
+    {
+     "atoms": [1, 3],
+     "shift": [4.76],
+     "n": 4
+    }
+   ]
+  },
+  {
+   "name": "09-methyl-acetate",
+   "title": "Methyl acetate",
+   "smiles": "COC(C)=O",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [51.62]
+    },
+    {
+     "atoms": [2],
+     "shift": [171.55]
+    },
+    {
+     "atoms": [3],
+     "shift": [20.71]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [3.67],
+     "n": 3
+    },
+    {
+     "atoms": [3],
+     "shift": [2.06],
+     "n": 3
+    }
+   ]
+  },
+  {
+   "name": "10-n-n-dimethylformamide",
+   "title": "N,N-Dimethylformamide",
+   "smiles": "CN(C)C=O",
+   "C": [
+    {
+     "atoms": [0, 2],
+     "shift": [36.48, 31.44]
+    },
+    {
+     "atoms": [3],
+     "shift": [162.52]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 2],
+     "shift": [2.96, 2.89],
+     "n": 6
+    },
+    {
+     "atoms": [3],
+     "shift": [8.02],
+     "n": 1
+    }
+   ]
+  },
+  {
+   "name": "11-propionitrile",
+   "title": "Propionitrile",
+   "smiles": "CCC#N",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [10.48]
+    },
+    {
+     "atoms": [1],
+     "shift": [10.92]
+    },
+    {
+     "atoms": [2],
+     "shift": [120.68]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [1.3],
+     "n": 3
+    },
+    {
+     "atoms": [1],
+     "shift": [2.36],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "12-isoxazole",
+   "title": "Isoxazole",
+   "smiles": "c1cnoc1",
+   "C": [
+    {
+     "atoms": [1],
+     "shift": [149.02]
+    },
+    {
+     "atoms": [0],
+     "shift": [103.47]
+    },
+    {
+     "atoms": [4],
+     "shift": [157.64]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [1],
+     "shift": [8.31],
+     "n": 1
+    },
+    {
+     "atoms": [0],
+     "shift": [6.38],
+     "n": 1
+    },
+    {
+     "atoms": [4],
+     "shift": [8.48],
+     "n": 1
+    }
+   ]
+  },
+  {
+   "name": "13-isobutylene",
+   "title": "Isobutylene",
+   "smiles": "C=C(C)C",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [110.47]
+    },
+    {
+     "atoms": [1],
+     "shift": [142.45]
+    },
+    {
+     "atoms": [2, 3],
+     "shift": [24.13]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [4.66],
+     "n": 2
+    },
+    {
+     "atoms": [2, 3],
+     "shift": [1.73],
+     "n": 6
+    }
+   ]
+  },
+  {
+   "name": "14-2-butyne",
+   "title": "2-Butyne",
+   "smiles": "CC#CC",
+   "C": [
+    {
+     "atoms": [0, 3],
+     "shift": [3.37]
+    },
+    {
+     "atoms": [1, 2],
+     "shift": [74.54]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 3],
+     "shift": [1.75],
+     "n": 6
+    }
+   ]
+  },
+  {
+   "name": "15-2-methyl-2-nitropropane",
+   "title": "2-Methyl-2-nitropropane",
+   "smiles": "CC(C)(C)[N+](=O)[O-]",
+   "C": [
+    {
+     "atoms": [0, 2, 3],
+     "shift": [27.87]
+    },
+    {
+     "atoms": [1],
+     "shift": [85.06]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 2, 3],
+     "shift": [1.62],
+     "n": 9
+    }
+   ]
+  },
+  {
+   "name": "16-tetrahydrofuran",
+   "title": "Tetrahydrofuran",
+   "smiles": "C1CCOC1",
+   "C": [
+    {
+     "atoms": [2, 4],
+     "shift": [67.99]
+    },
+    {
+     "atoms": [0, 1],
+     "shift": [25.62]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [2, 4],
+     "shift": [3.75],
+     "n": 4
+    },
+    {
+     "atoms": [0, 1],
+     "shift": [1.85],
+     "n": 4
+    }
+   ]
+  },
+  {
+   "name": "17-n-n-dimethylacetamide",
+   "title": "N,N-Dimethylacetamide",
+   "smiles": "CC(=O)N(C)C",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [21.58]
+    },
+    {
+     "atoms": [1],
+     "shift": [170.66]
+    },
+    {
+     "atoms": [4, 5],
+     "shift": [38.05, 35.2]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [2.08],
+     "n": 3
+    },
+    {
+     "atoms": [4, 5],
+     "shift": [3.01, 2.94],
+     "n": 6
+    }
+   ]
+  },
+  {
+   "name": "18-cyclobutanone",
+   "title": "Cyclobutanone",
+   "smiles": "O=C1CCC1",
+   "C": [
+    {
+     "atoms": [1],
+     "shift": [209.4]
+    },
+    {
+     "atoms": [2, 4],
+     "shift": [47.74]
+    },
+    {
+     "atoms": [3],
+     "shift": [9.71]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [2, 4],
+     "shift": [3.09],
+     "n": 4
+    },
+    {
+     "atoms": [3],
+     "shift": [2.01],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "19-butyrolactone",
+   "title": "Butyrolactone",
+   "smiles": "O=C1CCCO1",
+   "C": [
+    {
+     "atoms": [1],
+     "shift": [177.65]
+    },
+    {
+     "atoms": [2],
+     "shift": [27.8]
+    },
+    {
+     "atoms": [3],
+     "shift": [22.2]
+    },
+    {
+     "atoms": [4],
+     "shift": [68.48]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [2],
+     "shift": [2.5],
+     "n": 2
+    },
+    {
+     "atoms": [3],
+     "shift": [2.27],
+     "n": 2
+    },
+    {
+     "atoms": [4],
+     "shift": [4.35],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "20-isobutyronitrile",
+   "title": "Isobutyronitrile",
+   "smiles": "CC(C)C#N",
+   "C": [
+    {
+     "atoms": [0, 2],
+     "shift": [19.95]
+    },
+    {
+     "atoms": [1],
+     "shift": [19.84]
+    },
+    {
+     "atoms": [3],
+     "shift": [123.76]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 2],
+     "shift": [1.33],
+     "n": 6
+    },
+    {
+     "atoms": [1],
+     "shift": [2.7],
+     "n": 1
+    }
+   ]
+  },
+  {
+   "name": "21-furan",
+   "title": "Furan",
+   "smiles": "c1ccoc1",
+   "C": [
+    {
+     "atoms": [0, 1],
+     "shift": [109.45]
+    },
+    {
+     "atoms": [2, 4],
+     "shift": [142.54]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 1],
+     "shift": [6.4],
+     "n": 2
+    },
+    {
+     "atoms": [2, 4],
+     "shift": [7.45],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "22-3-butyn-2-one",
+   "title": "3-Butyn-2-one",
+   "smiles": "C#CC(C)=O",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [78.1]
+    },
+    {
+     "atoms": [1],
+     "shift": [81.84]
+    },
+    {
+     "atoms": [2],
+     "shift": [183.94]
+    },
+    {
+     "atoms": [3],
+     "shift": [32.63]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [3.21],
+     "n": 1
+    },
+    {
+     "atoms": [3],
+     "shift": [2.38],
+     "n": 3
+    }
+   ]
+  },
+  {
+   "name": "23-pyrimidine",
+   "title": "Pyrimidine",
+   "smiles": "c1cncnc1",
+   "C": [
+    {
+     "atoms": [3],
+     "shift": [159.1]
+    },
+    {
+     "atoms": [1, 5],
+     "shift": [156.94]
+    },
+    {
+     "atoms": [0],
+     "shift": [121.58]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [3],
+     "shift": [9.21],
+     "n": 1
+    },
+    {
+     "atoms": [1, 5],
+     "shift": [8.76],
+     "n": 2
+    },
+    {
+     "atoms": [0],
+     "shift": [7.34],
+     "n": 1
+    }
+   ]
+  },
+  {
+   "name": "24-1-4-pyrazine",
+   "title": "1,4-Pyrazine",
+   "smiles": "c1cnccn1",
+   "C": [
+    {
+     "atoms": [0, 1, 3, 4],
+     "shift": [145.18]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 1, 3, 4],
+     "shift": [8.6],
+     "n": 4
+    }
+   ]
+  },
+  {
+   "name": "25-pyridazine",
+   "title": "Pyridazine",
+   "smiles": "c1ccnnc1",
+   "C": [
+    {
+     "atoms": [2, 5],
+     "shift": [151.72]
+    },
+    {
+     "atoms": [0, 1],
+     "shift": [126.36]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [2, 5],
+     "shift": [9.23],
+     "n": 2
+    },
+    {
+     "atoms": [0, 1],
+     "shift": [7.49],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "26-cyclopentane",
+   "title": "Cyclopentane",
+   "smiles": "C1CCCC1",
+   "C": [
+    {
+     "atoms": [0, 1, 2, 3, 4],
+     "shift": [25.84]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 1, 2, 3, 4],
+     "shift": [1.5],
+     "n": 10
+    }
+   ]
+  },
+  {
+   "name": "27-2-methyl-2-butene",
+   "title": "2-Methyl-2-butene",
+   "smiles": "CC=C(C)C",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [13.41]
+    },
+    {
+     "atoms": [1],
+     "shift": [118.44]
+    },
+    {
+     "atoms": [2],
+     "shift": [132.1]
+    },
+    {
+     "atoms": [3, 4],
+     "shift": [25.63, 17.32]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [1.56],
+     "n": 3
+    },
+    {
+     "atoms": [1],
+     "shift": [5.19],
+     "n": 1
+    },
+    {
+     "atoms": [3, 4],
+     "shift": [1.68, 1.6],
+     "n": 6
+    }
+   ]
+  },
+  {
+   "name": "28-methyl-t-butyl-ether",
+   "title": "Methyl t-butyl ether",
+   "smiles": "COC(C)(C)C",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [49.47]
+    },
+    {
+     "atoms": [2],
+     "shift": [72.79]
+    },
+    {
+     "atoms": [3, 4, 5],
+     "shift": [26.99]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [3.21],
+     "n": 3
+    },
+    {
+     "atoms": [3, 4, 5],
+     "shift": [1.19],
+     "n": 9
+    }
+   ]
+  },
+  {
+   "name": "29-tetrahydropyran",
+   "title": "Tetrahydropyran",
+   "smiles": "C1CCOCC1",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [23.46]
+    },
+    {
+     "atoms": [1, 5],
+     "shift": [26.6]
+    },
+    {
+     "atoms": [2, 4],
+     "shift": [68.71]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [1.64],
+     "n": 2
+    },
+    {
+     "atoms": [1, 5],
+     "shift": [1.57],
+     "n": 4
+    },
+    {
+     "atoms": [2, 4],
+     "shift": [3.65],
+     "n": 4
+    }
+   ]
+  },
+  {
+   "name": "30-n-methylpyrrolidine",
+   "title": "N-Methylpyrrolidine",
+   "smiles": "CN1CCCC1",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [42.14]
+    },
+    {
+     "atoms": [2, 5],
+     "shift": [56.27]
+    },
+    {
+     "atoms": [3, 4],
+     "shift": [24.06]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [2.38],
+     "n": 3
+    },
+    {
+     "atoms": [2, 5],
+     "shift": [2.5],
+     "n": 4
+    },
+    {
+     "atoms": [3, 4],
+     "shift": [1.81],
+     "n": 4
+    }
+   ]
+  },
+  {
+   "name": "31-cyclopentanone",
+   "title": "Cyclopentanone",
+   "smiles": "O=C1CCCC1",
+   "C": [
+    {
+     "atoms": [1],
+     "shift": [220.72]
+    },
+    {
+     "atoms": [2, 5],
+     "shift": [38.37]
+    },
+    {
+     "atoms": [3, 4],
+     "shift": [23.25]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [2, 5],
+     "shift": [2.17],
+     "n": 4
+    },
+    {
+     "atoms": [3, 4],
+     "shift": [1.96],
+     "n": 4
+    }
+   ]
+  },
+  {
+   "name": "32-pivalonitrile",
+   "title": "Pivalonitrile",
+   "smiles": "CC(C)(C)C#N",
+   "C": [
+    {
+     "atoms": [0, 2, 3],
+     "shift": [28.43]
+    },
+    {
+     "atoms": [1],
+     "shift": [28.09]
+    },
+    {
+     "atoms": [4],
+     "shift": [125.94]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 2, 3],
+     "shift": [1.37],
+     "n": 9
+    }
+   ]
+  },
+  {
+   "name": "33-cyclopent-2-en-1-one",
+   "title": "Cyclopent-2-en-1-one",
+   "smiles": "O=C1C=CCC1",
+   "C": [
+    {
+     "atoms": [1],
+     "shift": [210.57]
+    },
+    {
+     "atoms": [2],
+     "shift": [134.63]
+    },
+    {
+     "atoms": [3],
+     "shift": [164.76]
+    },
+    {
+     "atoms": [4],
+     "shift": [28.97]
+    },
+    {
+     "atoms": [5],
+     "shift": [34.01]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [2],
+     "shift": [6.22],
+     "n": 1
+    },
+    {
+     "atoms": [3],
+     "shift": [7.73],
+     "n": 1
+    },
+    {
+     "atoms": [4],
+     "shift": [2.7],
+     "n": 2
+    },
+    {
+     "atoms": [5],
+     "shift": [2.37],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "34-n-methylpyrrole",
+   "title": "N-Methylpyrrole",
+   "smiles": "Cn1cccc1",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [36.08]
+    },
+    {
+     "atoms": [2, 5],
+     "shift": [121.66]
+    },
+    {
+     "atoms": [3, 4],
+     "shift": [108.18]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [3.67],
+     "n": 3
+    },
+    {
+     "atoms": [2, 5],
+     "shift": [6.61],
+     "n": 2
+    },
+    {
+     "atoms": [3, 4],
+     "shift": [6.14],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "35-pyridine",
+   "title": "Pyridine",
+   "smiles": "c1ccncc1",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [136.09]
+    },
+    {
+     "atoms": [1, 5],
+     "shift": [123.78]
+    },
+    {
+     "atoms": [2, 4],
+     "shift": [149.74]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [7.69],
+     "n": 1
+    },
+    {
+     "atoms": [1, 5],
+     "shift": [7.3],
+     "n": 2
+    },
+    {
+     "atoms": [2, 4],
+     "shift": [8.62],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "36-t-butylethylene",
+   "title": "t-Butylethylene",
+   "smiles": "C=CC(C)(C)C",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [108.86]
+    },
+    {
+     "atoms": [1],
+     "shift": [149.88]
+    },
+    {
+     "atoms": [2],
+     "shift": [33.66]
+    },
+    {
+     "atoms": [3, 4, 5],
+     "shift": [29.16]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [4.91, 4.83],
+     "n": 2
+    },
+    {
+     "atoms": [1],
+     "shift": [5.86],
+     "n": 1
+    },
+    {
+     "atoms": [3, 4, 5],
+     "shift": [1.01],
+     "n": 9
+    }
+   ]
+  },
+  {
+   "name": "37-cyclohexane",
+   "title": "Cyclohexane",
+   "smiles": "C1CCCCC1",
+   "C": [
+    {
+     "atoms": [0, 1, 2, 3, 4, 5],
+     "shift": [26.93]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 1, 2, 3, 4, 5],
+     "shift": [1.43],
+     "n": 12
+    }
+   ]
+  },
+  {
+   "name": "38-t-butylacetylene",
+   "title": "t-Butylacetylene",
+   "smiles": "C#CC(C)(C)C",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [66.36]
+    },
+    {
+     "atoms": [1],
+     "shift": [93.21]
+    },
+    {
+     "atoms": [2],
+     "shift": [27.23]
+    },
+    {
+     "atoms": [3, 4, 5],
+     "shift": [30.88]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [2.07],
+     "n": 1
+    },
+    {
+     "atoms": [3, 4, 5],
+     "shift": [1.25],
+     "n": 9
+    }
+   ]
+  },
+  {
+   "name": "39-benzene",
+   "title": "Benzene",
+   "smiles": "c1ccccc1",
+   "C": [
+    {
+     "atoms": [0, 1, 2, 3, 4, 5],
+     "shift": [128.34]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 1, 2, 3, 4, 5],
+     "shift": [7.36],
+     "n": 6
+    }
+   ]
+  },
+  {
+   "name": "40-n-methylpiperidine",
+   "title": "N-Methylpiperidine",
+   "smiles": "CN1CCCCC1",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [46.87]
+    },
+    {
+     "atoms": [2, 6],
+     "shift": [56.53]
+    },
+    {
+     "atoms": [3, 5],
+     "shift": [25.96]
+    },
+    {
+     "atoms": [4],
+     "shift": [23.73]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [2.25],
+     "n": 3
+    },
+    {
+     "atoms": [2, 6],
+     "shift": [2.35],
+     "n": 4
+    },
+    {
+     "atoms": [3, 5],
+     "shift": [1.6],
+     "n": 4
+    },
+    {
+     "atoms": [4],
+     "shift": [1.42],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "41-cyclohexanone",
+   "title": "Cyclohexanone",
+   "smiles": "O=C1CCCCC1",
+   "C": [
+    {
+     "atoms": [1],
+     "shift": [212.15]
+    },
+    {
+     "atoms": [2, 6],
+     "shift": [42.0]
+    },
+    {
+     "atoms": [3, 5],
+     "shift": [27.03]
+    },
+    {
+     "atoms": [4],
+     "shift": [25.02]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [2, 6],
+     "shift": [2.34],
+     "n": 4
+    },
+    {
+     "atoms": [3, 5],
+     "shift": [1.87],
+     "n": 4
+    },
+    {
+     "atoms": [4],
+     "shift": [1.72],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "42-cyclohex-2-en-1-one",
+   "title": "Cyclohex-2-en-1-one",
+   "smiles": "O=C1C=CCCC1",
+   "C": [
+    {
+     "atoms": [1],
+     "shift": [199.74]
+    },
+    {
+     "atoms": [2],
+     "shift": [129.99]
+    },
+    {
+     "atoms": [3],
+     "shift": [150.61]
+    },
+    {
+     "atoms": [4],
+     "shift": [25.69]
+    },
+    {
+     "atoms": [5],
+     "shift": [22.75]
+    },
+    {
+     "atoms": [6],
+     "shift": [38.13]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [2],
+     "shift": [6.03],
+     "n": 1
+    },
+    {
+     "atoms": [3],
+     "shift": [7.0],
+     "n": 1
+    },
+    {
+     "atoms": [4],
+     "shift": [2.35],
+     "n": 2
+    },
+    {
+     "atoms": [5],
+     "shift": [2.03],
+     "n": 2
+    },
+    {
+     "atoms": [6],
+     "shift": [2.44],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "43-fluorobenzene",
+   "title": "Fluorobenzene",
+   "smiles": "Fc1ccccc1",
+   "C": [
+    {
+     "atoms": [1],
+     "shift": [162.86]
+    },
+    {
+     "atoms": [2, 6],
+     "shift": [115.32]
+    },
+    {
+     "atoms": [3, 5],
+     "shift": [129.96]
+    },
+    {
+     "atoms": [4],
+     "shift": [123.98]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [2, 6],
+     "shift": [7.06],
+     "n": 2
+    },
+    {
+     "atoms": [3, 5],
+     "shift": [7.34],
+     "n": 2
+    },
+    {
+     "atoms": [4],
+     "shift": [7.13],
+     "n": 1
+    }
+   ]
+  },
+  {
+   "name": "44-nitrobenzene",
+   "title": "Nitrobenzene",
+   "smiles": "O=[N+]([O-])c1ccccc1",
+   "C": [
+    {
+     "atoms": [3],
+     "shift": [148.25]
+    },
+    {
+     "atoms": [4, 8],
+     "shift": [123.52]
+    },
+    {
+     "atoms": [5, 7],
+     "shift": [129.31]
+    },
+    {
+     "atoms": [6],
+     "shift": [134.56]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [4, 8],
+     "shift": [8.24],
+     "n": 2
+    },
+    {
+     "atoms": [5, 7],
+     "shift": [7.56],
+     "n": 2
+    },
+    {
+     "atoms": [6],
+     "shift": [7.7],
+     "n": 1
+    }
+   ]
+  },
+  {
+   "name": "45-1-4-benzoquinone",
+   "title": "1,4-Benzoquinone",
+   "smiles": "O=C1C=CC(=O)C=C1",
+   "C": [
+    {
+     "atoms": [1, 4],
+     "shift": [187.21]
+    },
+    {
+     "atoms": [2, 3, 6, 7],
+     "shift": [136.56]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [2, 3, 6, 7],
+     "shift": [6.79],
+     "n": 4
+    }
+   ]
+  },
+  {
+   "name": "46-toluene",
+   "title": "Toluene",
+   "smiles": "Cc1ccccc1",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [21.46]
+    },
+    {
+     "atoms": [1],
+     "shift": [137.89]
+    },
+    {
+     "atoms": [2, 6],
+     "shift": [129.05]
+    },
+    {
+     "atoms": [3, 5],
+     "shift": [128.24]
+    },
+    {
+     "atoms": [4],
+     "shift": [125.31]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [2.36],
+     "n": 3
+    },
+    {
+     "atoms": [2, 6],
+     "shift": [7.17],
+     "n": 2
+    },
+    {
+     "atoms": [3, 5],
+     "shift": [7.25],
+     "n": 2
+    },
+    {
+     "atoms": [4],
+     "shift": [7.16],
+     "n": 1
+    }
+   ]
+  },
+  {
+   "name": "47-norbornadiene",
+   "title": "Norbornadiene",
+   "smiles": "C1=C[C@H]2C=C[C@@H]1C2",
+   "C": [
+    {
+     "atoms": [0, 1, 3, 4],
+     "shift": [143.43]
+    },
+    {
+     "atoms": [2, 5],
+     "shift": [50.26]
+    },
+    {
+     "atoms": [6],
+     "shift": [75.32]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 1, 3, 4],
+     "shift": [6.76],
+     "n": 4
+    },
+    {
+     "atoms": [2, 5],
+     "shift": [3.58],
+     "n": 2
+    },
+    {
+     "atoms": [6],
+     "shift": [1.99],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "48-anisole",
+   "title": "Anisole",
+   "smiles": "COc1ccccc1",
+   "C": [
+    {
+     "atoms": [0],
+     "shift": [55.14]
+    },
+    {
+     "atoms": [2],
+     "shift": [159.55]
+    },
+    {
+     "atoms": [3, 7],
+     "shift": [113.9]
+    },
+    {
+     "atoms": [4, 6],
+     "shift": [129.45]
+    },
+    {
+     "atoms": [5],
+     "shift": [120.65]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0],
+     "shift": [3.81],
+     "n": 3
+    },
+    {
+     "atoms": [3, 7],
+     "shift": [6.91],
+     "n": 2
+    },
+    {
+     "atoms": [4, 6],
+     "shift": [7.29],
+     "n": 2
+    },
+    {
+     "atoms": [5],
+     "shift": [6.95],
+     "n": 1
+    }
+   ]
+  },
+  {
+   "name": "49-maleic-anhydride",
+   "title": "Maleic anhydride",
+   "smiles": "O=C1C=CC(=O)O1",
+   "C": [
+    {
+     "atoms": [1, 4],
+     "shift": [164.07]
+    },
+    {
+     "atoms": [2, 3],
+     "shift": [136.49]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [2, 3],
+     "shift": [7.03],
+     "n": 2
+    }
+   ]
+  },
+  {
+   "name": "50-2-5-dihydrofuran",
+   "title": "2,5-Dihydrofuran",
+   "smiles": "C1=CCOC1",
+   "C": [
+    {
+     "atoms": [0, 1],
+     "shift": [126.19]
+    },
+    {
+     "atoms": [2, 4],
+     "shift": [75.41]
+    }
+   ],
+   "H": [
+    {
+     "atoms": [0, 1],
+     "shift": [5.89],
+     "n": 2
+    },
+    {
+     "atoms": [2, 4],
+     "shift": [4.65],
+     "n": 4
+    }
+   ]
+  }
+ ]
+}

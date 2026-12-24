@@ -204,3 +204,7 @@ Each stereoisomer is its own candidate, and conformers are Boltzmann-averaged on
 - **Configuration check.** GOAT, RDKit and optimised structures whose configuration no longer matches the SMILES are dropped and listed in the log and step report.
 - **GOAT.** `FREEZECISTRANS TRUE` is added by default, so C=C outside rings keep their E/Z geometry (the ORCA manual notes they are not frozen otherwise). Tick *keep amide bonds as drawn* (`FREEZEAMIDES`) when amide rotamers show as separate signal sets, and give each rotamer as its own candidate.
 
+
+## Licence
+
+smiles2nmr is released under the MIT licence (`LICENSE`). Bundled and quoted third-party parts are listed in `THIRD_PARTY.md`.
