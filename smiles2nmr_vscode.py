@@ -1322,7 +1322,26 @@ def _job_owner(cfg, job: Path) -> str:
         return job.parents[1].name
 
 
+_JOB_LOCKS = {}
+_JOB_LOCKS_GUARD = threading.Lock()
+
+
+def _job_lock(job: Path, name: str):
+    key = (str(Path(job).resolve()), name)
+    with _JOB_LOCKS_GUARD:
+        return _JOB_LOCKS.setdefault(key, threading.Lock())
+
+
 def _run_one(cfg, job: Path, name: str, owner: str = None) -> None:
+    # Folders shared by several NMR levels (optimisation, J, DP4+, TMS) can be asked for by two levels at the
+    # same time: the second one waits here and then reuses the finished job instead of starting it again.
+    with _job_lock(job, name):
+        if terminated_normally(job / f"{name}.out"):
+            return
+        _run_one_locked(cfg, job, name, owner)
+
+
+def _run_one_locked(cfg, job: Path, name: str, owner: str = None) -> None:
     with _ORCA_SLOTS:
         if _ABORT.is_set():
             return
@@ -1513,6 +1532,9 @@ def same_connectivity(mol, syms, coords, tol: float = 0.45) -> bool:
         i, j = b.GetBeginAtomIdx(), b.GetEndAtomIdx()
         ref[i, j] = ref[j, i] = True
     return bool((bonded == ref).all())
+
+
+_SELECTED_LOCK = threading.Lock()   # guards 3_Optimization/selected.csv (shared by parallel NMR levels)
 
 
 def _chirality_signs(mol, coords) -> np.ndarray:
@@ -3403,15 +3425,22 @@ class Molecule:
                         break
             if r["status"] == "kept":
                 kept.append(r)
-        with open(self.sroot / DIR_OPT / "selected.csv", "w", newline="") as fh:
+        # several NMR levels can share this geometry folder and run at the same time: write a temporary file
+        # and swap it in under a lock, so a reader never sees a half-written file (Windows can't replace an
+        # open file, hence the lock around the read too)
+        f = self.sroot / DIR_OPT / "selected.csv"
+        tmp = f.with_name(f"selected.{os.getpid()}.{threading.get_ident()}.tmp")
+        with open(tmp, "w", newline="") as fh:
             w = csv.writer(fh)
             w.writerow(["conf", "E_el_Eh", "G_Eh", "rel_kcal", "n_imag", "status"])
             for r in recs:
                 w.writerow([r["conf"], r["E"], r["G"], f"{r['rel']:.3f}", r["n_imag"], r["status"]])
+        with _SELECTED_LOCK:
+            os.replace(tmp, f)
         log(f"  {self.name}: {len(kept)}/{len(recs)} conformer(s) within {o['window']} kcal/mol after dedup")
 
     def _kept(self):
-        with open(self.sroot / DIR_OPT / "selected.csv") as fh:
+        with _SELECTED_LOCK, open(self.sroot / DIR_OPT / "selected.csv") as fh:
             return [r for r in csv.DictReader(fh) if r["status"] == "kept"]
 
     def nmr(self):
