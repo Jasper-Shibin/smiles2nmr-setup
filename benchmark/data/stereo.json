@@ -1,0 +1,528 @@
+{
+ "atoms": "0-based position of the carbon in the SMILES (same in every candidate of a case); H entries name the carbon that carries the H. The two H of a CH2 and the two CH3 of a CMe2 or isopropyl group are matched in order of shift.",
+ "cases": [
+  {
+   "case": "bornanol",
+   "candidates": {
+    "borneol": "C[C@]12CC[C@H](C[C@@H]1O)C2(C)C",
+    "isoborneol": "C[C@@]12CC[C@@H](C[C@@H]1O)C2(C)C"
+   },
+   "compounds": [
+    {
+     "compound": "borneol",
+     "true": "borneol",
+     "source": "Lyu et al., Molecules 2025, 30, 597, Tables S1-S4 (CC BY 4.0)",
+     "doi": "10.3390/molecules30030597",
+     "solvent": "chloroform",
+     "exp": {
+      "C": {
+       "1": 49.49,
+       "6": 77.4,
+       "5": 39.04,
+       "4": 45.1,
+       "3": 28.27,
+       "2": 25.9,
+       "8": 48.02,
+       "9": 20.18,
+       "10": 18.67,
+       "0": 13.31
+      },
+      "H": {
+       "6": [4.006],
+       "5": [0.94, 2.275],
+       "4": [1.623],
+       "3": [1.241, 1.731],
+       "2": [1.887, 1.249],
+       "9": [0.887],
+       "10": [0.855],
+       "0": [0.846]
+      }
+     }
+    },
+    {
+     "compound": "isoborneol",
+     "true": "isoborneol",
+     "source": "Lyu et al., Molecules 2025, 30, 597, Tables S1-S4 (CC BY 4.0)",
+     "doi": "10.3390/molecules30030597",
+     "solvent": "chloroform",
+     "exp": {
+      "C": {
+       "1": 48.94,
+       "6": 79.91,
+       "5": 40.38,
+       "4": 45.03,
+       "3": 27.22,
+       "2": 33.9,
+       "8": 46.33,
+       "9": 20.46,
+       "10": 20.09,
+       "0": 11.29
+      },
+      "H": {
+       "6": [3.612],
+       "5": [1.709, 1.737],
+       "4": [1.702],
+       "3": [0.98, 1.665],
+       "2": [0.975, 1.488],
+       "9": [0.814],
+       "10": [1.011],
+       "0": [0.888]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "case": "bornyl-acetate",
+   "candidates": {
+    "bornyl-acetate": "C[C@]12CC[C@H](C[C@@H]1OC(=O)C)C2(C)C",
+    "isobornyl-acetate": "C[C@@]12CC[C@@H](C[C@@H]1OC(=O)C)C2(C)C"
+   },
+   "compounds": [
+    {
+     "compound": "bornyl-acetate",
+     "true": "bornyl-acetate",
+     "source": "Lyu et al., Molecules 2025, 30, 597, Tables S1-S4 (CC BY 4.0)",
+     "doi": "10.3390/molecules30030597",
+     "solvent": "chloroform",
+     "exp": {
+      "C": {
+       "1": 48.68,
+       "6": 79.87,
+       "5": 36.75,
+       "4": 44.88,
+       "3": 28.03,
+       "2": 27.06,
+       "11": 47.77,
+       "12": 19.7,
+       "13": 18.82,
+       "0": 13.47,
+       "8": 171.5,
+       "10": 21.31
+      },
+      "H": {
+       "6": [4.877],
+       "5": [0.963, 2.348],
+       "4": [1.667],
+       "3": [1.226, 1.743],
+       "2": [1.935, 1.293],
+       "12": [0.869],
+       "13": [0.901],
+       "0": [0.826],
+       "10": [2.057]
+      }
+     }
+    },
+    {
+     "compound": "isobornyl-acetate",
+     "true": "isobornyl-acetate",
+     "source": "Lyu et al., Molecules 2025, 30, 597, Tables S1-S4 (CC BY 4.0)",
+     "doi": "10.3390/molecules30030597",
+     "solvent": "chloroform",
+     "exp": {
+      "C": {
+       "1": 48.59,
+       "6": 80.95,
+       "5": 38.75,
+       "4": 45.02,
+       "3": 27.02,
+       "2": 33.73,
+       "11": 46.91,
+       "12": 20.1,
+       "13": 19.84,
+       "0": 11.35,
+       "8": 170.7,
+       "10": 21.3
+      },
+      "H": {
+       "6": [4.654],
+       "5": [1.745, 1.793],
+       "4": [1.716],
+       "3": [1.079, 1.689],
+       "2": [1.147, 1.536],
+       "12": [0.828],
+       "13": [0.969],
+       "0": [0.833],
+       "10": [2.013]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "case": "bornyl-benzoate",
+   "candidates": {
+    "bornyl-benzoate": "C[C@]12CC[C@H](C[C@@H]1OC(=O)c1ccccc1)C2(C)C",
+    "isobornyl-benzoate": "C[C@@]12CC[C@@H](C[C@@H]1OC(=O)c1ccccc1)C2(C)C"
+   },
+   "compounds": [
+    {
+     "compound": "bornyl-benzoate",
+     "true": "bornyl-benzoate",
+     "source": "Lyu et al., Molecules 2025, 30, 597, Tables S1-S4 (CC BY 4.0)",
+     "doi": "10.3390/molecules30030597",
+     "solvent": "chloroform",
+     "exp": {
+      "C": {
+       "1": 49.09,
+       "6": 80.53,
+       "5": 36.91,
+       "4": 45.0,
+       "3": 28.09,
+       "2": 27.4,
+       "16": 47.88,
+       "17": 19.72,
+       "18": 18.92,
+       "0": 13.6,
+       "8": 166.82,
+       "10": 130.91,
+       "11": 129.51,
+       "15": 129.51,
+       "12": 128.33,
+       "14": 128.33,
+       "13": 132.74
+      },
+      "H": {
+       "6": [5.123],
+       "5": [1.127, 2.481],
+       "4": [1.742],
+       "3": [1.315, 1.813],
+       "2": [2.145, 1.416],
+       "17": [0.921],
+       "18": [0.974],
+       "0": [0.919],
+       "11": [8.066],
+       "15": [8.066],
+       "12": [7.45],
+       "14": [7.45],
+       "13": [7.56]
+      }
+     }
+    },
+    {
+     "compound": "isobornyl-benzoate",
+     "true": "isobornyl-benzoate",
+     "source": "Lyu et al., Molecules 2025, 30, 597, Tables S1-S4 (CC BY 4.0)",
+     "doi": "10.3390/molecules30030597",
+     "solvent": "chloroform",
+     "exp": {
+      "C": {
+       "1": 49.01,
+       "6": 81.57,
+       "5": 38.92,
+       "4": 45.12,
+       "3": 27.08,
+       "2": 33.76,
+       "16": 47.03,
+       "17": 20.08,
+       "18": 20.13,
+       "0": 11.59,
+       "8": 166.06,
+       "12": 128.35,
+       "14": 128.35,
+       "13": 132.7
+      },
+      "H": {
+       "6": [4.923],
+       "5": [1.907, 1.925],
+       "4": [1.805],
+       "3": [1.151, 1.752],
+       "2": [1.249, 1.612],
+       "17": [0.893],
+       "18": [1.131],
+       "0": [0.937],
+       "11": [8.016],
+       "15": [8.016],
+       "12": [7.434],
+       "14": [7.434],
+       "13": [7.547]
+      }
+     },
+     "note": "C13 and C14 (ipso and ortho) are left out: the source lists them the other way round than for bornyl benzoate"
+    }
+   ]
+  },
+  {
+   "case": "whisky-lactone",
+   "candidates": {
+    "cis-whisky-lactone": "CCCC[C@@H]1OC(=O)C[C@@H]1C",
+    "trans-whisky-lactone": "CCCC[C@H]1OC(=O)C[C@@H]1C"
+   },
+   "compounds": [
+    {
+     "compound": "cis-whisky-lactone",
+     "true": "cis-whisky-lactone",
+     "source": "Hernik et al., Front. Microbiol. 2023, 14, 1117835, experimental section (CC BY)",
+     "doi": "10.3389/fmicb.2023.1117835",
+     "solvent": "chloroform",
+     "exp": {
+      "C": {
+       "10": 13.82,
+       "0": 13.9,
+       "1": 22.51,
+       "2": 28.03,
+       "9": 29.57,
+       "3": 33.01,
+       "8": 37.56,
+       "4": 83.7,
+       "6": 176.94
+      },
+      "H": {
+       "0": [0.91],
+       "10": [1.0],
+       "4": [4.42],
+       "9": [2.57],
+       "8": [2.18, 2.67]
+      }
+     },
+     "note": "CH2 protons that the source gives only as ranges or shared multiplets are left out"
+    },
+    {
+     "compound": "trans-whisky-lactone",
+     "true": "trans-whisky-lactone",
+     "source": "Hernik et al., Front. Microbiol. 2023, 14, 1117835, experimental section (CC BY)",
+     "doi": "10.3389/fmicb.2023.1117835",
+     "solvent": "chloroform",
+     "exp": {
+      "C": {
+       "0": 13.89,
+       "10": 17.49,
+       "1": 22.49,
+       "2": 27.85,
+       "3": 33.7,
+       "9": 36.08,
+       "8": 37.13,
+       "4": 87.46,
+       "6": 176.61
+      },
+      "H": {
+       "0": [0.91],
+       "10": [1.13],
+       "4": [4.0],
+       "3": [1.6, 1.68]
+      }
+     },
+     "note": "CH2 protons that the source gives only as ranges or shared multiplets are left out"
+    }
+   ]
+  },
+  {
+   "case": "nepetalactone",
+   "candidates": {
+    "nepetalactone-trans-cis": "CC1=COC(=O)[C@@H]2[C@@H]1CC[C@@H]2C",
+    "nepetalactone-cis-trans": "CC1=COC(=O)[C@H]2[C@@H]1CC[C@@H]2C",
+    "nepetalactone-cis-cis": "CC1=COC(=O)[C@@H]2[C@H]1CC[C@@H]2C",
+    "nepetalactone-trans-trans": "CC1=COC(=O)[C@H]2[C@H]1CC[C@@H]2C"
+   },
+   "compounds": [
+    {
+     "compound": "nepetalactone (4a-alpha,7-alpha,7a-beta)",
+     "true": "nepetalactone-trans-cis",
+     "source": "Lazarevic et al., Plants 2026, 15, 3406, Table 2 (CC BY)",
+     "doi": "10.3390/plants15213406",
+     "solvent": "chloroform",
+     "exp": {
+      "C": {
+       "4": 170.33,
+       "2": 135.93,
+       "1": 120.54,
+       "7": 37.39,
+       "8": 26.21,
+       "9": 32.15,
+       "10": 30.05,
+       "6": 49.16,
+       "0": 14.38,
+       "11": 17.7
+      },
+      "H": {
+       "2": [6.24],
+       "7": [2.69],
+       "8": [1.37, 1.96],
+       "9": [1.38, 2.15],
+       "10": [2.5],
+       "6": [2.35],
+       "0": [1.72],
+       "11": [1.12]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "case": "thujone-lactam",
+   "candidates": {
+    "thujone-lactam-syn": "C[C@@H]1NC(=O)C[C@@]2(C(C)C)[C@@H]1C2",
+    "thujone-lactam-anti": "C[C@H]1NC(=O)C[C@@]2(C(C)C)[C@@H]1C2"
+   },
+   "compounds": [
+    {
+     "compound": "beta-thujone lactam",
+     "true": "thujone-lactam-syn",
+     "source": "Wroblewska-Kurdyk et al., Molecules 2019, 24, 1847, experimental section (CC BY)",
+     "doi": "10.3390/molecules24101847",
+     "solvent": "chloroform",
+     "exp": {
+      "C": {
+       "11": 9.11,
+       "8": 18.6,
+       "9": 19.09,
+       "0": 21.59,
+       "10": 23.36,
+       "6": 24.04,
+       "5": 31.02,
+       "7": 35.55,
+       "1": 46.16,
+       "3": 172.32
+      },
+      "H": {
+       "11": [0.31, 0.52],
+       "8": [0.91],
+       "9": [0.94],
+       "7": [1.12],
+       "0": [1.19],
+       "5": [2.36, 2.46],
+       "1": [3.85]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "case": "thujone-oxime",
+   "candidates": {
+    "thujone-oxime-anti": "C[C@H]1/C(=N/O)C[C@@]2(C(C)C)[C@@H]1C2",
+    "thujone-oxime-syn": "C[C@@H]1/C(=N/O)C[C@@]2(C(C)C)[C@@H]1C2"
+   },
+   "compounds": [
+    {
+     "compound": "beta-thujone oxime",
+     "true": "thujone-oxime-syn",
+     "source": "Wroblewska-Kurdyk et al., Molecules 2019, 24, 1847, experimental section (CC BY)",
+     "doi": "10.3390/molecules24101847",
+     "solvent": "chloroform",
+     "exp": {
+      "C": {
+       "11": 13.21,
+       "0": 14.8,
+       "8": 19.88,
+       "9": 19.96,
+       "10": 26.49,
+       "6": 30.08,
+       "5": 30.77,
+       "7": 32.23,
+       "1": 39.27,
+       "2": 166.79
+      },
+      "H": {
+       "11": [-0.05, 0.41],
+       "8": [0.9],
+       "9": [0.96],
+       "0": [1.09],
+       "10": [1.25],
+       "7": [1.42],
+       "5": [2.34, 2.79],
+       "1": [2.99]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "case": "parthenolide",
+   "candidates": {
+    "parthenolide": "C=C1C(=O)O[C@H]2[C@H]1CC/C(C)=C/CC[C@@]1(C)O[C@H]21",
+    "parthenolide-6-epi": "C=C1C(=O)O[C@@H]2[C@H]1CC/C(C)=C/CC[C@@]1(C)O[C@H]21",
+    "parthenolide-7-epi": "C=C1C(=O)O[C@H]2[C@@H]1CC/C(C)=C/CC[C@@]1(C)O[C@H]21",
+    "parthenolide-6-7-diepi": "C=C1C(=O)O[C@@H]2[C@@H]1CC/C(C)=C/CC[C@@]1(C)O[C@H]21"
+   },
+   "compounds": [
+    {
+     "compound": "parthenolide",
+     "true": "parthenolide",
+     "source": "Tiuman et al. 2005, as tabulated in Cohen et al., Molecules 2023, 28, 2449, Table S6 (CC BY 4.0)",
+     "doi": "10.3390/molecules28062449",
+     "solvent": "chloroform",
+     "note": "protons the source gives only as ranges are left out",
+     "exp": {
+      "C": {
+       "11": 125.3,
+       "12": 24.1,
+       "13": 36.3,
+       "14": 61.5,
+       "17": 66.4,
+       "5": 82.4,
+       "6": 47.7,
+       "7": 30.6,
+       "8": 41.2,
+       "9": 134.6,
+       "1": 139.2,
+       "2": 169.3,
+       "0": 121.3,
+       "10": 16.9,
+       "15": 17.3
+      },
+      "H": {
+       "11": [5.21],
+       "17": [2.79],
+       "5": [3.86],
+       "0": [6.34, 5.62],
+       "10": [1.72],
+       "15": [1.31]
+      }
+     }
+    }
+   ]
+  },
+  {
+   "case": "artemisinin",
+   "candidates": {
+    "artemisinin": "C[C@@H]1CC[C@H]2[C@@H](C)C(=O)O[C@@H]3O[C@@]4(C)CC[C@@H]1[C@@]23OO4",
+    "artemisinin-10-epi": "C[C@H]1CC[C@H]2[C@@H](C)C(=O)O[C@@H]3O[C@@]4(C)CC[C@@H]1[C@@]23OO4",
+    "artemisinin-11-epi": "C[C@@H]1CC[C@H]2[C@H](C)C(=O)O[C@@H]3O[C@@]4(C)CC[C@@H]1[C@@]23OO4",
+    "artemisinin-10-11-diepi": "C[C@H]1CC[C@H]2[C@H](C)C(=O)O[C@@H]3O[C@@]4(C)CC[C@@H]1[C@@]23OO4"
+   },
+   "compounds": [
+    {
+     "compound": "artemisinin",
+     "true": "artemisinin",
+     "source": "Zhongshan et al. 1985, as tabulated in Cohen et al., Molecules 2023, 28, 2449, Table S10 (CC BY 4.0)",
+     "doi": "10.3390/molecules28062449",
+     "solvent": "chloroform",
+     "exp": {
+      "C": {
+       "16": 50.3,
+       "15": 25.0,
+       "14": 36.1,
+       "12": 105.3,
+       "10": 93.8,
+       "17": 79.6,
+       "4": 45.1,
+       "3": 23.4,
+       "2": 33.8,
+       "1": 37.6,
+       "5": 33.0,
+       "7": 171.5,
+       "6": 12.5,
+       "0": 19.8,
+       "13": 25.2
+      },
+      "H": {
+       "16": [1.4],
+       "15": [2.07, 1.45],
+       "14": [2.44, 2.03],
+       "10": [5.86],
+       "4": [1.78],
+       "3": [1.87, 1.09],
+       "2": [1.78, 1.09],
+       "1": [1.45],
+       "5": [3.4],
+       "6": [1.21],
+       "0": [1.0],
+       "13": [1.45]
+      }
+     }
+    }
+   ]
+  }
+ ]
+}
