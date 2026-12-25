@@ -1,4 +1,4 @@
-"""CI only: writes the settings file for a frozen-exe setup test against the stand-in ORCA (tests/fake_orca)."""
+"""CI only: writes the settings file for a frozen-exe setup test against the stand-in ORCA (tests/mock_orca)."""
 import json
 import sys
 from pathlib import Path

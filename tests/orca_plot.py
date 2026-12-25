@@ -33,7 +33,7 @@ for s, (x, y, z), qi in zip(syms, xyz, qs):
 
 def write(path, vals, what):
     with open(path, "w") as fh:
-        fh.write(f"fake orca_plot\n{what}\n{n:5d} {lo[0]:12.6f} {lo[1]:12.6f} {lo[2]:12.6f}\n")
+        fh.write(f"mock orca_plot\n{what}\n{n:5d} {lo[0]:12.6f} {lo[1]:12.6f} {lo[2]:12.6f}\n")
         for k in range(3):
             v = [0.0, 0.0, 0.0]; v[k] = step[k]
             fh.write(f"{grid:5d} {v[0]:12.6f} {v[1]:12.6f} {v[2]:12.6f}\n")
@@ -48,4 +48,4 @@ for k, a in enumerate(ans):
     if a == "11":
         typ = ans[max(i for i in range(k) if ans[i] == "1" and i + 1 < k) + 1]
         write(f"{base}.eldens.cube", esp if typ == "43" else rho, "esp" if typ == "43" else "density")
-        print("fake orca_plot wrote", f"{base}.eldens.cube", "(ESP)" if typ == "43" else "(density)")
+        print("mock orca_plot wrote", f"{base}.eldens.cube", "(ESP)" if typ == "43" else "(density)")

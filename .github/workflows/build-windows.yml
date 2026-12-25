@@ -41,7 +41,7 @@ jobs:
           $wd = Join-Path $env:RUNNER_TEMP "st"
           $exe = Resolve-Path dist\smiles2nmr_setup\smiles2nmr_setup.exe
           $pipe = Resolve-Path dist\smiles2nmr_setup\smiles2nmr_vscode.py
-          $orca = Resolve-Path tests\fake_orca.bat
+          $orca = Resolve-Path tests\mock_orca.bat
           python tests\ci_selftest_settings.py "$env:RUNNER_TEMP\st.json" "$wd" "$orca" "$pipe"
           $p = Start-Process -FilePath $exe -ArgumentList @("--worker", "$env:RUNNER_TEMP\st.json", "$env:RUNNER_TEMP\st.log", "$env:RUNNER_TEMP\st.stop") -PassThru
           if (!$p.WaitForExit(1200000)) { $p.Kill(); Write-Host "timed out" }

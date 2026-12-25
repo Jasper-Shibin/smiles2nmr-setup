@@ -16,19 +16,19 @@ n = int(lines[0]); syms = [l.split()[0] for l in lines[2:2+n]]
 xyz = np.array([[float(v) for v in l.split()[1:4]] for l in lines[2:2+n]])
 seed = int(hashlib.md5(xyz.round(3).tobytes()).hexdigest()[:8], 16)
 rng = np.random.default_rng(seed)
-print("fake ORCA 6 run of", inp)
+print("mock ORCA 6 run of", inp)
 
 def wxyz(fh, s, c, comment):
     fh.write(f"{len(s)}\n{comment}\n" + "".join(f"{a} {x:.8f} {y:.8f} {z:.8f}\n" for a, (x, y, z) in zip(s, c)))
 
-if os.environ.get("FAKE_FAIL") == Path(".").resolve().name and "OPT" in kw:
+if os.environ.get("MOCK_FAIL") == Path(".").resolve().name and "OPT" in kw:
     print("SCF NOT CONVERGED"); sys.exit(1)
 
 if "GOAT" in kw:
     with open(f"{base}.finalensemble.xyz", "w") as fh:
         for k in range(5):
             c = xyz + (0 if k == 0 else rng.normal(0, 0.05, xyz.shape))
-            if k == 3 and os.environ.get("FAKE_MIRROR"):   # a mirror image: tests the stereo check
+            if k == 3 and os.environ.get("MOCK_MIRROR"):   # a mirror image: tests the stereo check
                 c = c * np.array([-1.0, 1.0, 1.0])
             s, cc = list(syms), c
             if k == 2:  # scramble H order to exercise the reordering code
@@ -101,8 +101,8 @@ elif "FREQ" in kw:
         print(f"  {k + 6:2d}:   {300 + 2900 * k / (3 * n - 6):10.2f}   {abs(rng.normal(8, 4)):11.6f}   0.749994")
     print()
 elif "NMR" in kw:
-    Path(f"{base}.gbw").write_bytes(b"fake gbw")
-    Path(f"{base}.densities").write_bytes(b"fake densities")
+    Path(f"{base}.gbw").write_bytes(b"mock gbw")
+    Path(f"{base}.densities").write_bytes(b"mock densities")
     REQ = set(re.findall(r"Nuclei = all (\w+)", text)) or {"H", "C"}
     e = -100.5
     print(f"FINAL SINGLE POINT ENERGY      {e:.12f}")
