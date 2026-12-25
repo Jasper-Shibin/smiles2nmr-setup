@@ -1,6 +1,6 @@
 # Benchmark of smiles2nmr
 
-Two sets of measured shifts, one script to run them. Both use CDCl3 data from open-access papers.
+`run_benchmark.py` runs smiles2nmr on two sets of compounds and compares the results with measured shifts. All shifts are CDCl3 data from open-access papers.
 
 ## Running it
 
@@ -13,7 +13,7 @@ The tables are packed into `benchmark_results.zip` in the working folder. `ACTIO
 
 ## Set 1: shift accuracy (DELTA50)
 
-50 small molecules with 114 proton and 143 carbon signals (equivalent positions counted once). Source: Cohen et al., *Molecules* 2023, 28, 2449, https://doi.org/10.3390/molecules28062449, CC BY 4.0.
+The set has 50 small molecules with 114 proton and 143 carbon signals (equivalent positions counted once). Source: Cohen et al., *Molecules* 2023, 28, 2449, https://doi.org/10.3390/molecules28062449, CC BY 4.0.
 
 Conformers come from RDKit, geometries from r2SCAN-3c, and shieldings from PBE0/pcSseg-2, PBE0/pcSseg-1 and mPW1PW91/6-311+G(2d,p), all with CPCM chloroform. Errors are given for TMS referencing and for linear scaling. The scaling line for each molecule is fitted to the other 49, so no molecule is scaled with its own data.
 
@@ -27,7 +27,7 @@ smiles2nmr averages the two N-CH3 groups of an amide. With perfect shieldings th
 
 ## Set 2: stereochemistry (DP4 and DP4+)
 
-13 compounds of known configuration, each ranked against its stereoisomers by the program's own DP4+ code and by DP4 on the PBE0/pcSseg-2 shifts. GOAT finds the conformers.
+Each of 13 compounds of known configuration is ranked against its stereoisomers, once with the program's own DP4+ code and once with DP4 on the PBE0/pcSseg-2 shifts. GOAT finds the conformers.
 
 | Compounds | Candidates | Source of the shifts |
 |---|---|---|
@@ -39,7 +39,7 @@ smiles2nmr averages the two N-CH3 groups of an amide. With perfect shieldings th
 
 All stereoisomers were considered for the first four rows, except trans-fused cyclopropanes. For parthenolide the *E* alkene and the *trans* epoxide are kept and C6 and C7 are varied. For artemisinin the two methyl-bearing carbons, C10 and C11, are varied.
 
-Shifts that a paper gives only as a range are left out. The ipso and ortho carbons of isobornyl benzoate are also left out, because the paper lists them the other way round than for bornyl benzoate.
+Shifts that a paper gives only as a range are left out. The ipso and ortho carbons of isobornyl benzoate are also left out, because the paper lists them in the opposite order to bornyl benzoate.
 
 - `stereo_table.csv`: probability of the true structure, and whether it came first
 - `stereo_candidates.csv`: probabilities and errors of every candidate
