@@ -13,9 +13,11 @@ authors:
   - given-names: "Shibin Jasper"
     family-names: "Thomas"
     affiliation: "Christ University, Bengaluru, India"
+    orcid: "https://orcid.org/0009-0003-7654-2762"
   - given-names: "Prasad Pralhad"
     family-names: "Pujar"
     affiliation: "Christ University, Bengaluru, India"
+    orcid: "https://orcid.org/0000-0002-9988-3899"
 license: MIT
 repository-code: "https://github.com/Jasper-Shibin/smiles2nmr-setup"
 keywords:
