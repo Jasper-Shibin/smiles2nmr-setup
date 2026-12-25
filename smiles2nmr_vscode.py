@@ -6146,12 +6146,11 @@ def _method_page(fig, rk, mols, header):
                f"with the MMFF94 force field {_cite(refs, 'mmff')}.")
     o = m0["opt"]
     blocks = [
-        ("p", "The ranking rests on four steps. Each one is a standard part of computational NMR structure "
-              f"assignment {intro_cite}. Numbers in brackets refer to the list "
-              "at the bottom of the page."),
+        ("p", "The ranking comes from four steps, all standard in computational NMR structure assignment "
+              f"{intro_cite}. Numbers in brackets refer to the list at the bottom of the page."),
         ("h", "1.  Conformational search: which shapes can each candidate take?"),
-        ("p", "Why: a flexible molecule is not one rigid shape. It is a mixture of conformers that interconvert "
-              "quickly, and the measured spectrum is their population-weighted average. Missing an important "
+        ("p", "Why: a flexible molecule exists as a mixture of conformers that interconvert quickly, and the "
+              "measured spectrum is their population-weighted average. Missing an important "
               "conformer is one of the most common reasons a calculated spectrum disagrees with experiment "
               f"{_cite(refs, 'tantillo')}.\nHow: {how} The lowest {c['max_conformers']} shapes went on to the "
               "next step." + (f" Conformers kept for NMR: {nconf}." if nconf else "")),
@@ -6239,9 +6238,9 @@ def _why_page(fig, rk, names, best, p, header, col):
     n_sig = len(cb["signals"])
     intro = (f"{names[best]} receives {p[best]:.1f} % and {names[run]} {p[run]:.1f} %, from {n_sig} measured signals. "
              + (("; ".join(parts))[:1].upper() + ("; ".join(parts))[1:] + ". " if parts else "") +
-             "Each signal multiplies the odds between two candidates by how much better one predicts it. The chart "
-             "shows, signal by signal, the factor by which it favours one of the two leading candidates. Most "
-             "signals are predicted equally well by both and barely move the odds; a few decide the result.")
+             "Each signal multiplies the odds between two candidates by how much better one predicts it. Below, each "
+             "bar is that factor for one signal and the two leading candidates. Most signals are predicted about "
+             "equally well by both and hardly change the odds, so the result rests on a few of them.")
     fig.text(0.06, 0.885, textwrap.fill(intro, 100), fontsize=9.5, va="top", color="#222222", linespacing=1.35)
     sb, sr = cb["signals"], cr_["signals"]
     same = len(sb) == len(sr) and all(x["label"] == y["label"] for x, y in zip(sb, sr))
@@ -6279,7 +6278,7 @@ def _why_page(fig, rk, names, best, p, header, col):
     fig.text(0.06, 0.12, textwrap.fill(
         f"Taken together, the signals favour {names[best] if total >= 0 else names[run]} by a factor of about " +
         (f"{10 ** abs(total):,.0f}" if abs(total) < 3 else f"10^{abs(total):.0f}") +
-        " over the other. That combined factor, shared out over all candidates, gives the percentages on page 1. "
+        " over the other. Spread over all candidates, this factor gives the percentages on page 1. "
         "Errors are calculated minus measured; a 1H error under 0.2 ppm and a 13C error under 2 ppm are typical "
         "for a correct structure.", 100), fontsize=9, va="top", color="#333333", linespacing=1.35)
 
