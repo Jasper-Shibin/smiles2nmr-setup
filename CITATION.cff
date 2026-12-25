@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use smiles2nmr, please cite it as below."
+title: "smiles2nmr"
+type: software
+version: 1.0.0
+abstract: >-
+  Python program and Windows setup window that prepare, start and collect ORCA 6
+  NMR calculations for one or more structures given as SMILES or as MOL, SDF or
+  XYZ files. The output includes shift and coupling tables, labelled structure
+  drawings, simulated spectra and DP4 or DP4+ probabilities. ORCA has to be
+  installed separately.
+authors:
+  - given-names: "Shibin Jasper"
+    family-names: "Thomas"
+    affiliation: "Christ University, Bengaluru, India"
+  - given-names: "Prasad Pralhad"
+    family-names: "Pujar"
+    affiliation: "Christ University, Bengaluru, India"
+license: MIT
+repository-code: "https://github.com/Jasper-Shibin/smiles2nmr-setup"
+keywords:
+  - NMR
+  - density functional theory
+  - ORCA
+  - chemical shift
+  - DP4
+  - structure elucidation
+  - Python
