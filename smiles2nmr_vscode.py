@@ -1,10 +1,9 @@
 """
-smiles2nmr_vscode.py  -  SMILES -> Boltzmann-averaged 1H/13C shifts and 1H-1H couplings with ORCA 6
-=====================================================================================================
+smiles2nmr_vscode.py: Boltzmann-averaged 1H/13C shifts and 1H-1H couplings from SMILES, with ORCA 6.
 
-ONE FILE. Edit the USER SETTINGS block below, then press Run in VS Code (or: python smiles2nmr_vscode.py).
+Edit the USER SETTINGS block below, then press Run in VS Code (or: python smiles2nmr_vscode.py).
 
-What it does, for every candidate SMILES:
+Steps for every candidate SMILES:
   1. SMILES -> 3D structure (RDKit)
   2. conformer search (ORCA GOAT with xtb, or RDKit/MMFF if you have no xtb)
   3. DFT optimisation + frequencies of every conformer (free energies for the Boltzmann weights)
@@ -20,11 +19,10 @@ What it does, for every candidate SMILES:
      and others), picks the peaks, matches them to every candidate, gives errors + DP4 and draws your spectrum
      under the simulated ones.
 
-Rerunning is safe: every ORCA job that already ended with "ORCA TERMINATED NORMALLY" is reused, so
-after a crash or a reboot just press Run again.
+ORCA jobs that ended with "ORCA TERMINATED NORMALLY" are reused. After a crash or a reboot, press Run
+again to continue.
 
-------------------------------------------------------------------------------------------------
-ONE-TIME SETUP (in the VS Code terminal, with the same Python that VS Code uses):
+Setup, once, in the VS Code terminal (with the Python that VS Code uses):
 
     pip install rdkit numpy pillow openpyxl matplotlib
 
@@ -32,24 +30,20 @@ ONE-TIME SETUP (in the VS Code terminal, with the same Python that VS Code uses)
   * numpy   - numbers
   * pillow  - the combined candidates_*.png picture
   * openpyxl, matplotlib - the Excel sheet for experimental shifts, PDF reports and spectra pictures
-  (that is all; no YAML, no command-line arguments)
 
-ORCA: set ORCA_PATH below to the full path of orca.exe. No MPI is needed: every ORCA job runs on one
-      core (no %pal block), and the speed-up comes from running MAX_PARALLEL_JOBS jobs at the same time.
+ORCA: set ORCA_PATH below to the full path of orca.exe. Every ORCA job runs on one core (no %pal block,
+      no MPI), and MAX_PARALLEL_JOBS jobs run at the same time.
 xtb:  the GOAT conformer search calls xtb. Download xtb 6.7.1 or newer
       (github.com/grimme-lab/xtb/releases), copy bin\\xtb.exe into the ORCA folder and rename it
-      otool_xtb.exe. No xtb? Set CONFORMERS["method"] = "rdkit".
-------------------------------------------------------------------------------------------------
+      otool_xtb.exe. Without xtb, set CONFORMERS["method"] = "rdkit".
 """
 
-# =================================================================================================
-#  USER SETTINGS
-# =================================================================================================
+# ---- USER SETTINGS
 
-# ---- Working directory --------------------------------------------------------------------------
+# ---- Working directory
 # Every job folder, output, picture and report goes here (one sub-folder per molecule).
-# Give a full Windows path; it is created if it does not exist. It does not depend on the folder
-# VS Code was started from. Empty r"" = a folder "smiles2nmr_work" next to this script.
+# Give a full Windows path; it is created if it does not exist. The folder VS Code
+# was started from does not matter. Empty r"" = a folder "smiles2nmr_work" next to this script.
 WORKING_DIR = r"F:\ORCA\smiles2nmr_work"
 
 # What to do when you press Run:
@@ -76,13 +70,13 @@ MOLECULES = {
 
 ORCA_PATH = r"C:\ORCA_6.1.1\orca.exe"
 
-# ---- How many ORCA jobs run at the same time ---------------------------------------------------
+# ---- How many ORCA jobs run at the same time
 # Each ORCA job is serial (1 core, no MPI). This many jobs run side by side, across all molecules
 # and all stages (GOAT, optimisation, NMR, couplings). Keep it at or below your number of CPU cores,
 # and MAX_PARALLEL_JOBS x MAXCORE below about 75 % of your RAM.
 MAX_PARALLEL_JOBS = 4
 
-# ---- Progress display and watching running jobs ------------------------------------------------
+# ---- Progress display and watching running jobs
 # SHOW_PROGRESS_BAR: a live line at the bottom of the terminal, redrawn every few seconds:
 #   [#########-----------]  45%  1h12m elapsed, ~1h30m left | Isomer-A Optimization 12/20 | Isomer-B NMR 3/9 | 4 ORCA job(s) running
 # Every STATUS_EVERY_MINUTES a fuller update is printed: a bar per molecule and stage, and for each
@@ -100,7 +94,7 @@ MAXCORE = 3000              # MB of memory for each ORCA job (%maxcore)
 
 SOLVENT = "chloroform"      # default when a molecule gives none. "" = gas phase.
                             # Used as CPCM(...) (or SMD(...)) for DFT and ALPB(...) for GOAT.
-                            # A molecule can also give a LIST of solvents, e.g. "solvent": ["chloroform", "dmso"]:
+                            # A molecule can also give a list of solvents, e.g. "solvent": ["chloroform", "dmso"]:
                             # it is then calculated once per solvent, as <name>_<solvent> (e.g. Isomer-A_dmso).
 SOLVATION = "cpcm"          # cpcm | smd   (SMD adds non-electrostatic terms; mostly changes the energies)
 SOLVENT_XTB = None          # None = same as SOLVENT. Set this if xtb spells the solvent differently.
@@ -108,8 +102,8 @@ CHARGE = None               # None = formal charge from the SMILES
 MULTIPLICITY = 1
 TEMPERATURE = 298.15        # K, for Boltzmann weights
 
-# Level-of-theory preset. None = use the OPT / NMR / COUPLINGS settings below exactly as written.
-# A preset REPLACES the method/basis settings it lists (ACTION = "presets" shows them):
+# Level-of-theory preset. None = use the OPT / NMR / COUPLINGS settings below as written.
+# A preset replaces the method/basis settings it lists (ACTION = "presets" shows them):
 #   "pcsseg2"   r2SCAN-3c // PBE0/pcSseg-2              (default level, H-Kr)
 #   "fast"      r2SCAN-3c // PBE0/pcSseg-1              (screening)
 #   "censo"     r2SCAN-3c // PBE0-D4/def2-TZVP          (H-Rn)
@@ -126,7 +120,7 @@ PRESET = None
 # so all NMR levels re-use the same optimised geometries. The reference compounds (TMS ...) get the same
 # tree, and benchmark.csv compares all combinations (with EXPERIMENTAL_CSV: errors per level).
 # Levels are written "method / basis" ("r2SCAN-3c" for composite methods). Empty lists = no benchmark:
-# OPT and NMR below are used and the folders stay WORKING_DIR\<molecule>\... as before.
+# OPT and NMR below are used and the folders are WORKING_DIR\<molecule>\...
 LEVELS = {
     "opt": [],                  # e.g. ["r2SCAN-3c", "B3LYP D3BJ / def2-SVP"]
     "nmr": [],                  # e.g. ["PBE0 / pcSseg-2", "mPW1PW / 6-311+G(2d,p)", "PBE0 / pcSseg-1"]
@@ -137,7 +131,7 @@ LEVELS = {
 # or H@<i> = all H on heavy atom i. One file, shared by all candidates. None = skip.
 EXPERIMENTAL_CSV = None     # e.g. r"F:\ORCA\...\exp.csv"
 
-# ---- Stage settings (used as written when PRESET = None) ---------------------------------------
+# ---- Stage settings (used as written when PRESET = None)
 CONFORMERS = {
     "method": "goat",           # goat (ORCA GOAT + xtb) | rdkit (ETKDG + MMFF, no xtb needed)
     "goat_keywords": "XTB GOAT",
@@ -149,7 +143,7 @@ CONFORMERS = {
     "seed": 42,
 }
 
-# ---- Stereoisomers ------------------------------------------------------------------------------
+# ---- Stereoisomers
 # Every stereoisomer is its own candidate; conformers are only averaged within one stereoisomer.
 # unspecified  "stop"   = a SMILES with a stereocentre or C=C whose configuration is not written (@/@@, / \)
 #                         stops the run with a message (otherwise RDKit would mix all stereoisomers in one
@@ -253,7 +247,7 @@ SPECTRA = {"enabled": True, "mhz": 400.0, "linewidth_hz": 1.0, "c13_linewidth_pp
 #   <name>\results\spectrum_match.csv   each computed shift, the measured peak it was matched to, the error
 #   WORKING_DIR\spectrum_match.csv      MAE per candidate + DP4 probability from the automatic assignment
 #   the spectrum pictures with your measured spectrum drawn under the simulated one.
-# CHECK the automatic assignment in spectrum_match.csv; for a final answer type the assigned shifts into
+# Check the automatic assignment in spectrum_match.csv; for a final answer type the assigned shifts into
 # EXPERIMENTAL_CSV / experimental_input.xlsx. ACTION = "report" redoes the comparison without starting ORCA.
 MEASURED_SPECTRA = {
     "1H": r"",                  # e.g. r"F:\NMR\sample1\1H.dx"   ("" = none)
@@ -273,7 +267,7 @@ EXCEL_EXPORT = True
 # the official DP4+ Excel sheet (its parameters depend on the level of theory).
 DP4 = {"C": (2.306, 11.38), "H": (0.185, 14.18)}
 
-# ---- Stage 3: more properties of the same conformers ---------------------------------------------
+# ---- Stage 3: more properties of the same conformers
 # ir      IR spectrum from the Freq part of the optimisations: no extra ORCA jobs.
 # raman   Raman spectrum: one extra Freq job per kept conformer at the geometry level with the
 #         polarisability (%elprop Polar 1). ORCA 6.1 does this analytically; slower than the optimisation.
@@ -299,7 +293,7 @@ PROPERTIES = {
 # One PDF with everything (WORKING_DIR\report.pdf): settings, tables, structures and all pictures.
 PDF_REPORT = True
 
-# ---- DP4+ ranking, Excel sheet for experimental shifts, client report ---------------------------
+# ---- DP4+ ranking, Excel sheet for experimental shifts, client report
 # DP4+ (Grimblat, Zanardi, Sarotti, J. Org. Chem. 2015, 80, 12526) ranks the candidates against your measured
 # 1H/13C shifts. Its statistics were fitted at fixed levels of theory, so the ranking uses one extra NMR job per
 # kept conformer at the recommended DP4+ level, PCM/mPW1PW91/6-31+G(d,p), on the geometries you already have
@@ -326,9 +320,7 @@ CLIENT_REPORT = {
     "method_pages": True,       # 2 pages: each step, why it is done, its reference, and why the winner wins
 }
 
-# =================================================================================================
-#  END OF USER SETTINGS - nothing below needs editing
-# =================================================================================================
+# ---- END OF USER SETTINGS
 
 import copy
 import csv
@@ -406,7 +398,7 @@ def log(msg: str = "") -> None:
         _bar_draw()
 
 
-# ================================================================================ presets
+# ---- presets
 _CHESHIRE_CHCL3 = {"H": {"slope": -1.0823, "intercept": 31.8486},
                    "C": {"slope": -1.0448, "intercept": 186.0596}}
 
@@ -472,7 +464,7 @@ PRESETS = {
 }
 
 
-# ================================================================================ benchmark levels
+# ---- benchmark levels
 SHARED_DIRS = {"1_Setup", "2_Conformer_search", "3_Optimization", "5_J_coupling"}
 
 
@@ -537,7 +529,7 @@ def combinations(cfg) -> list:
     return out
 
 
-# ================================================================================ configuration
+# ---- configuration
 def _merge(base: dict, over: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in (over or {}).items():
@@ -563,7 +555,7 @@ def build_config() -> dict:
     here = Path(__file__).resolve().parent
     wd = Path(WORKING_DIR).expanduser() if WORKING_DIR.strip() else here / "smiles2nmr_work"
     if not wd.is_absolute():
-        wd = here / wd          # a relative path counts from this script's folder, never from VS Code's
+        wd = here / wd          # a relative path counts from this script's folder
     exp_csv = None
     if EXPERIMENTAL_CSV:
         exp_csv = Path(EXPERIMENTAL_CSV).expanduser()
@@ -674,7 +666,7 @@ def preflight(cfg: dict) -> None:
         raise FileNotFoundError(f"EXPERIMENTAL_CSV not found: {exp}")
 
 
-# ================================================================================ basis coverage
+# ---- basis coverage
 _PT = Chem.GetPeriodicTable()
 
 BSE_COVERAGE = {   # basis_set_exchange 0.12 (MolSSI, BSD-3): elements (Z ranges) of each basis
@@ -862,7 +854,7 @@ def check_stage(stage: str, sec: dict, elements) -> list:
     return errors
 
 
-# ================================================================================ ORCA inputs
+# ---- ORCA inputs
 def _header(keywords: str, nprocs: int, maxcore: int) -> str:
     """Input header. Jobs are serial (nprocs is always 1), so no %pal block and no MPI."""
     pal = f"%pal nprocs {nprocs} end\n" if nprocs > 1 else ""
@@ -936,7 +928,7 @@ def j_input(cfg, charge, mult, xyz_name, elements=()):
     return _dft_input(cfg, "couplings", charge, mult, xyz_name, block, elements)
 
 
-# ================================================================================ ORCA outputs
+# ---- ORCA outputs
 def terminated_normally(out: Path) -> bool:
     if not out.exists():
         return False
@@ -1043,7 +1035,7 @@ def parse_couplings(out: Path, n_atoms: int) -> np.ndarray:
     return J
 
 
-# ================================================================================ running ORCA
+# ---- running ORCA
 _RUNNING = {}                 # Popen -> {"label", "job", "start", "warned"}
 _RUNNING_LOCK = threading.Lock()
 _STOP_MONITOR = threading.Event()
@@ -1125,7 +1117,7 @@ def _last_change(job: Path) -> float:
     return t
 
 
-# ---- progress tracking -----------------------------------------------------------------------------
+# ---- progress tracking
 _PROGRESS = {}                 # molecule name -> {"stage", "done", "total", "state", "per_stage": {}}
 _PROGRESS_LOCK = threading.Lock()
 _STAGE_WEIGHT = {"conf": 0.10, "goat": 0.10, "opt": 0.50, "nmr": 0.25, "j": 0.15}
@@ -1387,7 +1379,7 @@ def run_jobs(cfg, jobs: list, name: str, owner: str = None) -> list:
     return [j for j in jobs if terminated_normally(j / f"{name}.out")]
 
 
-# ================================================================================ structures (RDKit)
+# ---- structures (RDKit)
 def mol_from_smiles(smiles: str):
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
@@ -1704,7 +1696,7 @@ def with_coords(mol, coords):
     return m
 
 
-# ================================================================================ stereoisomers
+# ---- stereoisomers
 # Each stereoisomer is its own candidate: conformers are Boltzmann-averaged within one stereoisomer only,
 # because stereoisomers do not interconvert during the conformer search (Cramer, Essentials of Computational
 # Chemistry, 2nd ed., sec. 3.6.5). When the configuration is unknown, every possibility is calculated and
@@ -1899,7 +1891,7 @@ def stereo_matches(mol, coords) -> bool:
     return got == want
 
 
-# ================================================================================ analysis
+# ---- analysis
 def boltzmann_weights(energies_eh, T: float = 298.15) -> np.ndarray:
     e = (np.asarray(energies_eh, float) - np.min(energies_eh)) * HARTREE_KCAL
     w = np.exp(-e / (R_KCAL * T))
@@ -1991,7 +1983,7 @@ def _f(x) -> str:
     return "" if x is None or np.isnan(x) else f"{x:.3f}"
 
 
-# ================================================================================ DP4, spectra, Excel
+# ---- DP4, spectra, Excel
 def _betacf(a, b, x):
     """Continued fraction for the incomplete beta function (Numerical Recipes)."""
     qab, qap, qam = a + b, a + 1.0, a - 1.0
@@ -2200,7 +2192,7 @@ def plot_spectra(datasets: list, exp: dict, path_base: Path, title: str, measure
     return written
 
 
-# ================================================================================ measured spectra (JCAMP-DX)
+# ---- measured spectra (JCAMP-DX)
 # Reads the measured 1H / 13C spectrum from a JCAMP-DX file (.dx / .jdx, as written by Bruker TopSpin,
 # MestReNova, ACD, JEOL Delta ...), picks its peaks and compares them with each candidate's computed shifts.
 _SQZ = {"@": 0, **{c: i + 1 for i, c in enumerate("ABCDEFGHI")}, **{c: -(i + 1) for i, c in enumerate("abcdefghi")}}
@@ -2849,7 +2841,7 @@ def write_excel(cfg, results: dict, extra_tables: dict) -> Path:
     return out
 
 
-# ================================================================================ drawings and tables
+# ---- drawings and tables
 def _fmt_list(vals, nd=2):
     u = []
     for v in vals:
@@ -3184,7 +3176,7 @@ def write_grids(cfg, drawn_by_mol: dict):
             log(f"  (could not write candidates_{nuc}.png: {e}; pip install pillow)")
 
 
-# ================================================================================ pipeline
+# ---- pipeline
 class Molecule:
     """One candidate (or a TMS reference). Folders under WORKING_DIR/<name>/:
     1_Setup  2_Conformer_search  3_Optimization/cNNN  4_NMR/cNNN  5_J_coupling/cNNN  results"""
@@ -3275,7 +3267,7 @@ class Molecule:
         else:
             self.groups = equivalence_groups(self.mol, a["equivalence"], extra)
 
-    # ---------------------------------------------------------------- stages
+    # ---- stages
     def setup(self):
         d = self.d(DIR_SETUP)
         if (d / "input.xyz").exists():
@@ -3469,7 +3461,7 @@ class Molecule:
         if not self._execute(jobs, "j"):
             raise RuntimeError(f"{self.name}: all coupling jobs failed")
 
-    # ---------------------------------------------------------------- averaging
+    # ---- averaging
     def _weights(self, stage: str, name: str):
         key = "G_Eh" if self.cfg["opt"]["energy"] == "gibbs" else "E_el_Eh"
         rows = [r for r in self._kept() if terminated_normally(self.base(stage) / stage / r["conf"] / f"{name}.out")]
@@ -3855,7 +3847,7 @@ def _combined_tables(cfg, results: dict, mols: dict, tables: dict):
                        [f"{results[n]['rows'][k]['sigma']:.3f}" for n in names])
 
 
-# ================================================================================ stage 3: properties
+# ---- stage 3: properties
 DIR_RAMAN, DIR_TD = "6_Raman", "7_UV_ECD"
 SHARED_DIRS.update({DIR_RAMAN, DIR_TD})
 JOB_LABEL.update({"raman": "Raman", "td": "UV-Vis/ECD"})
@@ -4202,7 +4194,7 @@ def properties_report(cfg, m) -> dict:
     return out
 
 
-# ================================================================================ ESP maps
+# ---- ESP maps
 # The electrostatic potential (ESP) on the 0.001 a.u. electron-density surface, from the wavefunction the NMR
 # job already saved (4_NMR\<conf>\nmr.gbw + nmr.densities): no new ORCA calculation. ORCA's own orca_plot
 # (next to orca.exe) writes two cube files, density and ESP; the picture is drawn here with numpy and
@@ -4511,7 +4503,7 @@ def combined_properties(cfg, results: dict, mols: dict) -> None:
                 log(f"  (combined ESP picture could not be drawn: {ex})")
 
 
-# ================================================================================ PDF report
+# ---- PDF report
 def _pdf_text_pages(pdf, plt, title, lines, per_page=62):
     for k in range(0, max(1, len(lines)), per_page):
         fig = plt.figure(figsize=(8.27, 11.69))
@@ -4586,7 +4578,7 @@ def write_pdf_report(cfg, results: dict, mols: dict) -> Path:
     return path
 
 
-# ================================================================================ setup test
+# ---- setup test
 SELFTEST_MOL = {"name": "Test-ethyl-acetate", "smiles": "CCOC(C)=O", "solvent": "chloroform"}
 # Ethyl acetate in CDCl3: Fulmer et al., Organometallics 2010, 29, 2176 (NMR shifts of trace impurities).
 # Atoms of CCOC(C)=O: 0 CH3 (ethyl), 1 OCH2, 2 O, 3 C=O, 4 CH3 (acetyl), 5 O.
@@ -4805,7 +4797,7 @@ def _selftest_end(wd: Path, checks, t0) -> int:
     return 1 if fails else 0
 
 
-# ================================================================================ step reports
+# ---- step reports
 _RUNTIME = re.compile(r"TOTAL RUN TIME:\s*(\d+)\s*days\s*(\d+)\s*hours\s*(\d+)\s*minutes\s*(\d+)\s*seconds\s*(\d+)\s*msec")
 
 
@@ -5157,7 +5149,7 @@ def write_run_report(cfg, summaries: list, errors: list, started: float) -> Path
     return p
 
 
-# ================================================================================ actions
+# ---- actions
 def _needs_tms(cfg) -> bool:
     return any(el not in cfg["reference"]["tms_sigma"] for el in cfg["nmr"]["nuclei"])
 
@@ -5451,7 +5443,7 @@ def action_presets() -> int:
     return 0
 
 
-# ================================================================================ DP4+ ranking + client report
+# ---- DP4+ ranking + client report
 # DP4+ statistics (Student-t: n = degrees of freedom, m = mean error, s = scale) for mPW1PW91/6-31+G(d,p), taken
 # from the parameter bank of the DP4+App (Sarotti lab, MIT licence; Franco et al., J. Nat. Prod. 2023, 86, 2360),
 # which reproduces Grimblat, Zanardi, Sarotti, J. Org. Chem. 2015, 80, 12526. "sca" = scaled shifts.
@@ -5593,7 +5585,7 @@ def run_jobs(cfg, jobs, name, owner=None):     # noqa: F811  (ACTION = "report" 
     return _run_jobs_orig(cfg, jobs, name, owner)
 
 
-# ---------------------------------------------------------------- experimental sheet
+# ---- experimental sheet
 def _sheet_title(solvent: str) -> str:
     return re.sub(r"[\[\]:*?/\\]", "_", f"Shifts_{solvent or 'gas'}")[:31]
 
@@ -5880,7 +5872,7 @@ def read_exp_sheet(path: Path) -> dict:
     return out
 
 
-# ---------------------------------------------------------------- DP4+ maths
+# ---- DP4+ maths
 def _t_logsf(x, prm):
     import math
     n, mu, s = prm
@@ -6080,7 +6072,7 @@ def tms_dp4_sigma(refs, solvent, level="") -> dict:
     return out
 
 
-# ---------------------------------------------------------------- client report
+# ---- client report
 _BRAND = "#4B2A7B"
 _GOOD, _GREY = "#2E8B57", "#B8B8C8"
 
@@ -6146,12 +6138,12 @@ def _method_page(fig, rk, mols, header):
                f"with the MMFF94 force field {_cite(refs, 'mmff')}.")
     o = m0["opt"]
     blocks = [
-        ("p", "The ranking comes from four steps, all standard in computational NMR structure assignment "
+        ("p", "The ranking comes from four steps used routinely in computational NMR structure assignment "
               f"{intro_cite}. Numbers in brackets refer to the list at the bottom of the page."),
         ("h", "1.  Conformational search: which shapes can each candidate take?"),
         ("p", "Why: a flexible molecule exists as a mixture of conformers that interconvert quickly, and the "
-              "measured spectrum is their population-weighted average. Missing an important "
-              "conformer is one of the most common reasons a calculated spectrum disagrees with experiment "
+              "measured spectrum is their population-weighted average. A missing low-energy conformer often "
+              "makes a calculated spectrum disagree with experiment "
               f"{_cite(refs, 'tantillo')}.\nHow: {how} The lowest {c['max_conformers']} shapes went on to the "
               "next step." + (f" Conformers kept for NMR: {nconf}." if nconf else "")),
         ("h", "2.  Geometry optimisation: refining each shape with quantum chemistry"),
@@ -6177,8 +6169,8 @@ def _method_page(fig, rk, mols, header):
                     f"PCM/mPW1PW91/6-31+G(d,p) {_cite(refs, 'dp4plus')}, so that its error statistics apply.")
     blocks += [
         ("h", "3.  NMR calculation: predicting the spectrum of each candidate"),
-        ("p", "Why: the predicted spectrum of each candidate is what gets compared with the measured one. "
-              "Calculating every conformer and averaging them reproduces what the spectrometer sees.\n" + nmr_how),
+        ("p", "Why: this gives the predicted spectrum that is compared with the measured one. The conformers are "
+              "calculated one by one and averaged, because the measured spectrum is an average over them.\n" + nmr_how),
     ]
     if rk.get("excluded"):
         heavy = "/".join(rk.get("heavy") or [])
@@ -6197,12 +6189,12 @@ def _method_page(fig, rk, mols, header):
                 + (f" because {'/'.join(rk['heavy'])} is outside its calibration." if rk.get("heavy") else "."))
     blocks += [
         ("h", f"4.  {rk['method'].split(' ')[0]} statistics: turning errors into a probability"),
-        ("p", "Why: a smaller average error suggests a better fit, but it cannot say how confident to be. "
-              "The probability method asks, for each candidate, how likely its errors would be if it were the "
-              "correct structure, using error curves measured on structures that are known.\n"
+        ("p", "Why: the average error shows which candidate fits better but gives no probability. "
+              "The statistics work out, for each candidate, how likely its errors would be if it were the "
+              "correct structure, using error curves from known structures.\n"
               f"How: {stat} The likelihoods of all signals are multiplied for each candidate. Every candidate "
               "starts with an equal chance, and Bayes' theorem turns the products into probabilities that sum "
-              "to 100 %. One badly predicted signal therefore costs a candidate much more than many small errors."),
+              "to 100 %. One badly predicted signal therefore lowers a probability more than many small errors do."),
     ]
     header(fig, "How the result was obtained: method and references")
     y = _flow_text(fig, blocks)
@@ -6276,7 +6268,7 @@ def _why_page(fig, rk, names, best, p, header, col):
     fig.text(0.06, 0.32, "\n".join(rows), family="monospace", fontsize=8, va="top", color="#222222")
     total = float(diff.sum())
     fig.text(0.06, 0.12, textwrap.fill(
-        f"Taken together, the signals favour {names[best] if total >= 0 else names[run]} by a factor of about " +
+        f"All signals together favour {names[best] if total >= 0 else names[run]} by a factor of about " +
         (f"{10 ** abs(total):,.0f}" if abs(total) < 3 else f"10^{abs(total):.0f}") +
         " over the other. Spread over all candidates, this factor gives the percentages on page 1. "
         "Errors are calculated minus measured; a 1H error under 0.2 ppm and a 13C error under 2 ppm are typical "
@@ -6322,7 +6314,7 @@ def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
             best = int(np.argmax(p))
             label, colour = _verdict(p[best])
             solv = rk["group"] or "gas phase"
-            # ---------------- page 1: the answer
+            # ---- page 1: the answer
             page += 1
             fig = plt.figure(figsize=(8.27, 11.69))
             header(fig, (cr.get("sample") or "Sample") + f"  -  {len(names)} candidate structures, NMR in {solv}")
@@ -6375,13 +6367,13 @@ def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
                        "We recommend more experimental data or additional candidate structures.")
             fig.text(0.06, 0.225, msg, fontsize=10.5, va="top", wrap=True)
             fig.text(0.06, 0.13, "How the probability is obtained", fontsize=11, weight="bold", color=_BRAND)
-            fig.text(0.06, 0.11, "For each candidate we predicted its NMR spectrum from first principles and compared "
-                     "it, signal by signal,\nwith your measured spectrum. " + rk["method"].split(" ")[0] + " turns the size of the differences into "
+            fig.text(0.06, 0.11, "The NMR spectrum of each candidate was calculated from first principles and compared "
+                     "with\nyour measured spectrum, signal by signal. " + rk["method"].split(" ")[0] + " turns the size of the differences into "
                      "a probability for each candidate.", fontsize=9.5, va="top", color="#333333")
             footer(fig, page, rk)
             pdf.savefig(fig)
             plt.close(fig)
-            # ---------------- page 2: the evidence
+            # ---- page 2: the evidence
             page += 1
             fig = plt.figure(figsize=(8.27, 11.69))
             header(fig, "How well each candidate matches the measured spectrum")
@@ -6425,14 +6417,14 @@ def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
             fig.text(0.10, 0.115, "Each dot is one signal. Dots on the grey line mean prediction = measurement; the "
                      "green band is the typical\naccuracy of the method (about 3 ppm for carbon, 0.3 ppm for protons).",
                      fontsize=9, va="top", color="#333333")
-            fig.text(0.10, 0.07, "How we did it:  (1) found all low-energy shapes of each candidate;  (2) computed each "
+            fig.text(0.10, 0.07, "Method:  (1) found the low-energy shapes of each candidate;  (2) computed each "
                      "shape's NMR spectrum\nwith quantum chemistry, in the same solvent as your sample;  (3) averaged "
                      "them by how common each shape is,\nand compared the result with your spectrum.",
                      fontsize=8.5, va="top", color="#555555")
             footer(fig, page, rk)
             pdf.savefig(fig)
             plt.close(fig)
-            # ---------------- method pages: each step, why, and its reference
+            # ---- method pages: each step, why, and its reference
             if cr.get("method_pages", True):
                 page += 1
                 _method_page(fig := plt.figure(figsize=(8.27, 11.69)), rk, mols, header)
@@ -6445,7 +6437,7 @@ def write_client_report(cfg, ranks: list, mols_by_group: dict) -> Path:
                 footer(fig, page, rk)
                 pdf.savefig(fig)
                 plt.close(fig)
-            # ---------------- page 3: technical appendix (optional)
+            # ---- page 3: technical appendix (optional)
             if not cr.get("technical_appendix", True):
                 continue
             page += 1

@@ -1,12 +1,10 @@
 @echo off
-rem ==========================================================================================
 rem  Builds the Windows program (and, if Inno Setup is installed, a Setup .exe installer)
 rem  for smiles2nmr_gui.py.  Double-click this file.  It takes 5-15 minutes the first time.
 rem
 rem  Needs: Python 3.10-3.13 from python.org (the one VS Code uses is fine) and an internet
 rem  connection.  It does not touch the Python you use for your calculations: everything is
 rem  installed into a private folder ".buildenv" next to this file.
-rem ==========================================================================================
 setlocal
 cd /d "%~dp0"
 
@@ -62,7 +60,7 @@ if exist "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" set "ISCC=%LOCALAPPDATA
 if not defined ISCC (
     echo   Inno Setup 6 is not installed, so no installer was made.
     echo.
-    echo   THE PROGRAM IS READY:  dist\smiles2nmr_setup\smiles2nmr_setup.exe
+    echo   The program is ready:  dist\smiles2nmr_setup\smiles2nmr_setup.exe
     echo   ^(a window with that folder opens now; double-click smiles2nmr_setup.exe in it^)
     start "" explorer "%~dp0dist\smiles2nmr_setup"
     echo   ^(copy the whole dist\smiles2nmr_setup folder anywhere and double-click the .exe^).
@@ -87,7 +85,7 @@ goto :done
 
 :failed
 echo.
-echo   Something went wrong - see the messages above.
+echo   The build failed. See the messages above.
 
 :done
 echo.
