@@ -1414,16 +1414,21 @@ def rdkit_conformers(mol, n: int, prune: float, window: float, seed: int):
     mol = Chem.Mol(mol)
     params = AllChem.ETKDGv3()
     params.randomSeed = seed
-    params.pruneRmsThresh = prune
     cids = list(AllChem.EmbedMultipleConfs(mol, numConfs=n, params=params))
     if AllChem.MMFFHasAllMoleculeParams(mol):
         res = AllChem.MMFFOptimizeMoleculeConfs(mol, maxIters=5000)
     else:
         res = AllChem.UFFOptimizeMoleculeConfs(mol, maxIters=5000)
-    out = [(e, mol.GetConformer(cid).GetPositions()) for cid, (_, e) in zip(cids, res)]
-    out.sort(key=lambda t: t[0])
-    emin = out[0][0]
-    return [(e, xyz) for e, xyz in out if e - emin <= window]
+    out = sorted((e, cid) for cid, (_, e) in zip(cids, res))
+    # remove duplicates after the minimisation: pruning the raw structures can drop the chair of a six-membered
+    # ring because it is close to a twist-boat that was found first
+    heavy, kept = Chem.RemoveHs(mol), []
+    for e, cid in out:
+        if e - out[0][0] > window:
+            break
+        if not any(abs(e - f) < 0.1 and AllChem.GetBestRMS(Chem.Mol(heavy), heavy, cid, k) < prune for f, k in kept):
+            kept.append((e, cid))
+    return [(e, mol.GetConformer(cid).GetPositions()) for e, cid in kept]
 
 
 def symbols(mol) -> list:
@@ -4963,8 +4968,8 @@ def write_step_report(cfg, m, error=None, tms=None, res=None, is_ref=False) -> d
               f"GOAT job: {_job_state(goat, 'goat')}, {_min(t) or '?'} min (`{DIR_CONF}/goat/goat.out`)", ""]
     elif m.cfg["conformers"]["method"] == "rdkit":
         c = m.cfg["conformers"]
-        L += [f"Method: RDKit ETKDG ({c['rdkit_num_confs']} attempts, pruned at {c['rdkit_prune_rms']} A RMSD), "
-              f"MMFF minimised, kept within {c['rdkit_window']} kcal/mol.", ""]
+        L += [f"Method: RDKit ETKDG ({c['rdkit_num_confs']} attempts), MMFF minimised, "
+              f"duplicates removed at {c['rdkit_prune_rms']} A RMSD, kept within {c['rdkit_window']} kcal/mol.", ""]
     if ens.exists():
         confs = read_multixyz(ens)
         if notes and not m.single:
