@@ -6,7 +6,7 @@ This window sets up and runs `smiles2nmr_vscode.py`. You enter the SMILES, pick 
 
 You can run the window with your own Python or install it as a Windows program.
 
-With your own Python, keep `smiles2nmr_gui.py` in the same folder as `smiles2nmr_vscode.py` (the zip has both). Double-click `Start smiles2nmr setup.bat`, or open `smiles2nmr_gui.py` in VS Code and press Run. It needs `pip install rdkit numpy pillow matplotlib openpyxl`. Without matplotlib you get no spectra and without openpyxl no Excel file; everything else still works.
+With your own Python, keep `smiles2nmr_gui.py` in the same folder as `smiles2nmr_vscode.py` (the zip has both). Double-click `Start smiles2nmr setup.bat`, or open `smiles2nmr_gui.py` in VS Code and press Run. It needs `pip install rdkit numpy pillow matplotlib openpyxl`. Without matplotlib you get no spectra, and without openpyxl no Excel file.
 
 To build the Windows program, double-click `build_windows_exe.bat`. The first build takes 5 to 15 minutes. It makes its own Python environment in `.buildenv` and leaves your Python alone. The program ends up in `dist\smiles2nmr_setup\smiles2nmr_setup.exe`. If Inno Setup 6 is installed (`winget install JRSoftware.InnoSetup`, or from jrsoftware.org), the script also builds `installer_output\smiles2nmr_setup_installer.exe`, an ordinary Setup wizard with a Start-menu entry and an optional desktop icon. It needs no admin rights.
 
@@ -146,10 +146,11 @@ The elements each basis set covers come from the Basis Set Exchange (MolSSI, bas
 
 Each stereoisomer is its own candidate, and conformers are Boltzmann-averaged only within one stereoisomer (they do not interconvert during the conformer search; Cramer, *Essentials of Computational Chemistry*, 2nd ed., sections 2.7 and 3.6.5).
 
-- **Unspecified stereo** (tab 2, Step 2; `STEREO["unspecified"]` in the .py). A SMILES with a stereocentre or C=C whose configuration is not written (`@`/`@@`, `/` `\`) is refused with *Stop and tell me*, because RDKit would otherwise mix all stereoisomers in one conformer set. *Calculate every stereoisomer* makes one candidate per stereoisomer, one of each mirror-image pair (NMR in an achiral solvent cannot tell enantiomers apart), named `<name>_<configuration>`: for example `Cpd_1R_3S` (relative configuration, R*) or `ClBr-cyclohexane_cis-1-4` / `_trans-1-4`. Atom numbers are positions in the SMILES, as everywhere else.
-- **Configuration check.** GOAT, RDKit and optimised structures whose configuration no longer matches the SMILES are dropped and listed in the log and step report.
-- **GOAT.** `FREEZECISTRANS TRUE` is added by default, so C=C outside rings keep their E/Z geometry (the ORCA manual notes they are not frozen otherwise). Tick *keep amide bonds as drawn* (`FREEZEAMIDES`) when amide rotamers show as separate signal sets, and give each rotamer as its own candidate.
+Unspecified stereo is set on tab 2, Step 2 (`STEREO["unspecified"]` in the .py). A SMILES with a stereocentre or C=C whose configuration is not written (`@`/`@@`, `/` `\`) is refused with *Stop and tell me*, because RDKit would otherwise mix all stereoisomers in one conformer set. *Calculate every stereoisomer* makes one candidate per stereoisomer, one of each mirror-image pair (NMR in an achiral solvent cannot tell enantiomers apart), named `<name>_<configuration>`: for example `Cpd_1R_3S` (relative configuration, R*) or `ClBr-cyclohexane_cis-1-4` / `_trans-1-4`. Atom numbers are positions in the SMILES, as everywhere else.
 
+GOAT, RDKit and optimised structures whose configuration no longer matches the SMILES are dropped and listed in the log and step report.
+
+For GOAT, `FREEZECISTRANS TRUE` is added by default, so C=C outside rings keep their E/Z geometry (the ORCA manual notes they are not frozen otherwise). Tick *keep amide bonds as drawn* (`FREEZEAMIDES`) when amide rotamers show as separate signal sets, and give each rotamer as its own candidate.
 
 ## Licence
 
