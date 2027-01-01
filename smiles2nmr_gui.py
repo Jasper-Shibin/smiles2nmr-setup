@@ -1,21 +1,18 @@
 """
-smiles2nmr_gui.py  -  a window for setting up and running smiles2nmr_vscode.py
-==============================================================================
+smiles2nmr_gui.py: a window for setting up and running smiles2nmr_vscode.py.
 
-Put this file in the SAME folder as smiles2nmr_vscode.py and run it (VS Code: open it and press Run,
-or in a terminal:  python smiles2nmr_gui.py). It needs nothing beyond what the pipeline needs
-(rdkit, numpy, pillow); the window itself is Tkinter, which comes with Python on Windows.
+Put this file in the same folder as smiles2nmr_vscode.py and run it (VS Code: open it and press Run,
+or in a terminal:  python smiles2nmr_gui.py). It needs the same packages as the
+pipeline (rdkit, numpy, pillow) and Tkinter, which comes with Python on Windows.
 
-What it does
   * You enter the candidate molecules (name, SMILES, solvent). Each SMILES is checked with RDKit and
     drawn with the atom numbers the pipeline uses.
   * You pick the level of theory from dropdowns (a quick "recipe", or your own method / basis set
     for each step), the conformer search, J couplings, ORCA path, working folder and parallel jobs.
-  * "Start run" starts the pipeline in the background with exactly those settings. The window shows
+  * "Start run" starts the pipeline in the background with those settings. The window shows
     an overall progress bar, each molecule's stage, the ORCA jobs running now, and the full log.
-  * The settings are applied to the pipeline when the run starts. smiles2nmr_vscode.py itself is
-    NOT changed, so a run you started from VS Code keeps its own settings. If you want a .py
-    that contains your choices, use "Save as a .py with these settings" on the Computer & run tab.
+  * The settings are applied when the run starts and smiles2nmr_vscode.py is left unchanged, so a run
+    started from VS Code keeps its own settings. For a .py that contains your choices, use "Save as a .py with these settings" on the Computer & run tab.
 
 Your last settings are remembered (in %APPDATA%\\smiles2nmr_gui\\last_settings.json).
 """
@@ -35,8 +32,8 @@ import time
 import traceback
 from pathlib import Path
 
-# These imports are only here so that PyInstaller (the .exe build) bundles everything the pipeline
-# file needs; the pipeline itself is loaded from smiles2nmr_vscode.py at run time.
+# Imported so that PyInstaller (the .exe build) bundles the packages the pipeline needs; the pipeline
+# itself is loaded from smiles2nmr_vscode.py at run time.
 import csv  # noqa: F401
 import signal  # noqa: F401
 import shutil  # noqa: F401
@@ -63,9 +60,7 @@ PROGRESS_TAG = "@@PROGRESS "
 END_TAG = "@@END "
 
 
-# =================================================================================================
-#  Choices shown in the dropdowns.  value = what goes into ORCA, text = the short explanation.
-# =================================================================================================
+# ---- Choices shown in the dropdowns.  value = what goes into ORCA, text = the short explanation.
 SOLVENTS = [  # (label in the list, ORCA CPCM name, note)
     ("Chloroform  (CDCl3)", "chloroform", "Most common NMR solvent."),
     ("DMSO  (DMSO-d6)", "dmso", ""),
@@ -87,17 +82,17 @@ SOLVENT_LABEL = {v: l for l, v, n in SOLVENTS}
 
 RECIPES = [  # (label, pipeline PRESET key or None, explanation)
     ("Recommended: r2SCAN-3c geometry, PBE0/pcSseg-2 NMR", "pcsseg2",
-     "A good modern default for organic molecules (H to Kr). Use this unless you have a reason not to."),
+     "The default for organic molecules (H to Kr)."),
     ("Fast screening: r2SCAN-3c, PBE0/pcSseg-1", "fast",
-     "About 3x cheaper NMR step. Good for a first look at many candidates; less accurate 13C."),
+     "About 3x cheaper NMR step. For a first look at many candidates; less accurate 13C."),
     ("DP4+ level: B3LYP/6-31G(d), mPW1PW91/6-31+G(d,p)", "dp4plus",
-     "The level the DP4+ probability method was built for. Pick this if you will calculate DP4+."),
+     "The level the DP4+ probability method was built for. Use it if you will calculate DP4+."),
     ("CHESHIRE: B3LYP/6-31+G(d,p), mPW1PW91/6-311+G(2d,p)", "cheshire",
      "Uses the CHESHIRE linear scaling for chloroform instead of TMS. Only for CDCl3 samples."),
     ("CENSO level: r2SCAN-3c, PBE0-D4/def2-TZVP", "censo",
      "The defaults of the CENSO/ANMR workflow. def2-TZVP covers H to Rn."),
     ("Heavy atoms (I, Sn, ...): relativistic X2C", "heavy-x2c",
-     "All-electron X2C on every atom. The most reliable choice for molecules with iodine etc."),
+     "All-electron X2C on every atom. Use it for molecules with iodine and other heavy atoms."),
     ("Heavy atoms (I, Sn, ...): cheaper, with ECP", "heavy-ecp",
      "pcSseg-2 on light atoms, def2-TZVP + ECP on heavy ones. Cheaper; misses spin-orbit effects."),
     ("Custom: my own choices below", None,
@@ -141,7 +136,7 @@ J_BASES = [
 ]
 CONFORMER_METHODS = [
     ("rdkit", "RDKit + MMFF  (no extra software)",
-     "Hundreds of RDKit structures, cleaned up with the MMFF force field. Works out of the box."),
+     "Hundreds of RDKit structures, minimised with the MMFF force field. Nothing extra to install."),
     ("goat", "ORCA GOAT + xtb  (more thorough)",
      "ORCA's global conformer search with GFN2-xTB. Needs otool_xtb.exe in the ORCA folder."),
 ]
@@ -278,9 +273,7 @@ def join_level(method: str, basis: str) -> str:
     return f"{method} / {basis}" if basis else method
 
 
-# =================================================================================================
-#  Loading the pipeline and turning the window's settings into pipeline settings
-# =================================================================================================
+# ---- Loading the pipeline and turning the window's settings into pipeline settings
 def logo_file(name: str):
     """The app logo (assets/<name>) next to the script or inside the .exe, or None."""
     dirs = [HERE / "assets", HERE]
@@ -482,9 +475,7 @@ def default_settings(mod) -> dict:
     }
 
 
-# =================================================================================================
-#  xtb for ORCA's GOAT conformer search
-# =================================================================================================
+# ---- xtb for ORCA's GOAT conformer search
 # ORCA 6.1 calls xtb as "otool_xtb.exe" from its own folder and wants xtb 6.7.1 or later; on Windows
 # libiomp5md.dll (Intel OpenMP, shipped with xtb) must be there too (ORCA 6.1 manual, "Semiempirical
 # Methods"). The official Windows build of 6.7.1 is the newest release (grimme-lab/xtb on GitHub).
@@ -607,9 +598,7 @@ def install_xtb(src: Path, orca_exe: Path) -> list:
     return done
 
 
-# =================================================================================================
-#  Worker: runs the pipeline in its own process, writes everything to a log file
-# =================================================================================================
+# ---- Worker: runs the pipeline in its own process, writes everything to a log file
 def worker(settings_path: str, log_path: str, stop_path: str) -> int:
     logf = open(log_path, "a", encoding="utf-8", buffering=1, errors="replace")
     sys.stdout = sys.stderr = logf
@@ -669,9 +658,7 @@ def worker(settings_path: str, log_path: str, stop_path: str) -> int:
     return rc
 
 
-# =================================================================================================
-#  RDKit helpers for the molecule panel
-# =================================================================================================
+# ---- RDKit helpers for the molecule panel
 def mol_picture(Chem, rdMolDraw2D, mol, w=380, h=300, numbers=True) -> bytes:
     m = Chem.Mol(mol)
     try:
@@ -736,9 +723,7 @@ def mol_facts(Chem, mod, mol) -> list:
     return facts
 
 
-# =================================================================================================
-#  The window
-# =================================================================================================
+# ---- The window
 def run_gui() -> None:
     if sys.stdout is None:                # the .exe has no console: give print() somewhere to go
         sys.stdout = sys.stderr = open(os.devnull, "w")
@@ -777,7 +762,7 @@ def run_gui() -> None:
     style.configure("Big.TButton", font=("Segoe UI", 11, "bold"))
     style.configure("Head.TLabel", font=("Segoe UI", 11, "bold"))
 
-    # ---------------------------------------------------------------- state
+    # ---- state
     settings = default_settings(mod)
     if LAST_SETTINGS.is_file():
         try:
@@ -883,7 +868,7 @@ def run_gui() -> None:
         except Exception:
             pass
 
-    # ---------------------------------------------------------------- small helpers
+    # ---- small helpers
     class Tip:
         """Hover text for a widget."""
         def __init__(self, w, text):
@@ -948,13 +933,13 @@ def run_gui() -> None:
         upd()
         return cb
 
-    # ---------------------------------------------------------------- layout
+    # ---- layout
     bottom = ttk.Frame(root)
     bottom.pack(side="bottom", fill="x", padx=6, pady=6)
     nb = ttk.Notebook(root)
     nb.pack(side="top", fill="both", expand=True, padx=6, pady=(6, 0))
 
-    # ============ tab 1: molecules
+    # ---- tab 1: molecules
     t1 = ttk.Frame(nb)
     nb.add(t1, text="  1  Molecules  ")
     left = ttk.Frame(t1)
@@ -985,8 +970,8 @@ def run_gui() -> None:
     ttk.Label(right, text="SMILES").grid(row=1, column=0, sticky="w", padx=8, pady=3)
     e_smi = ttk.Entry(right, textvariable=ed["smiles"], width=52)
     e_smi.grid(row=1, column=1, columnspan=2, sticky="we", pady=3)
-    Tip(e_smi, "Include stereochemistry (@, @@, / \\) - without it diastereomers are identical to the "
-               "program. You can paste from ChemDraw: Edit > Copy As > SMILES.")
+    Tip(e_smi, "Include stereochemistry (@, @@, / \\); without it the program cannot tell diastereomers "
+               "apart. You can paste from ChemDraw: Edit > Copy As > SMILES.")
     ttk.Label(right, text="Solvent").grid(row=2, column=0, sticky="w", padx=8, pady=3)
     cb_solv = ttk.Combobox(right, textvariable=ed["solvent"], values=[s[0] for s in SOLVENTS], width=30)
     cb_solv.grid(row=2, column=1, sticky="w", pady=3)
@@ -1249,11 +1234,11 @@ def run_gui() -> None:
     b_load = ttk.Button(tb, text="Load .mol / .sdf / .xyz...", command=load_file)
     b_load.pack(side="left", padx=4)
     Tip(b_load, "Adds the structures in the file as candidates (an .sdf may hold several). Stereochemistry is "
-                "read from 3D coordinates. To draw a structure: draw it in ChemDraw (or any editor), then "
-                "Edit > Copy As > SMILES and paste it here, or save it as .mol and load it.")
+                "read from 3D coordinates. To use a drawing from ChemDraw (or another editor), "
+                "copy it with Edit > Copy As > SMILES and paste it here, or save it as .mol and load it.")
     tree.bind("<<TreeviewSelect>>", load_editor)
 
-    # ============ tab 2: method
+    # ---- tab 2: method
     t2_outer = ttk.Frame(nb)
     nb.add(t2_outer, text="  2  Method & basis set  ")
     t2_canvas = tk.Canvas(t2_outer, highlightthickness=0)
@@ -1279,8 +1264,8 @@ def run_gui() -> None:
     recipe_note.grid(row=0, column=1, sticky="w", padx=8)
     ttk.Label(f, style="Hint.TLabel", wraplength=1050, justify="left",
               text="A quick choice fills in the boxes below with a published combination. Changing any box "
-                   "switches to Custom. Geometry and NMR are separate steps: a cheap method for the shapes "
-                   "and energies, a better one for the shieldings.").grid(row=1, column=0, columnspan=2,
+                   "switches to Custom. Geometry and NMR are separate steps, so a cheap method can be used "
+                   "for the shapes and energies and a better one for the shieldings.").grid(row=1, column=0, columnspan=2,
                                                                          sticky="w", padx=8, pady=(0, 6))
 
     f = ttk.LabelFrame(t2, text=" Step 2 - Conformer search ")
@@ -1561,7 +1546,7 @@ def run_gui() -> None:
     PB["raman"].trace_add("write", update_plan)
     PB["uv_ecd"].trace_add("write", update_plan)
 
-    # ============ tab 3: experimental data
+    # ---- tab 3: experimental data
     t_exp = ttk.Frame(nb)
     nb.add(t_exp, text="  3  Experiment (optional)  ")
     mf = ttk.LabelFrame(t_exp, text=" Measured spectra: JCAMP-DX files (.dx / .jdx, e.g. from Bruker TopSpin) ")
@@ -1689,7 +1674,7 @@ def run_gui() -> None:
                                         if not l.lower().startswith("nucleus")))
         check_exp()
 
-    # ============ tab 3: computer & run settings
+    # ---- tab 3: computer & run settings
     t3 = ttk.Frame(nb)
     nb.add(t3, text="  4  Computer & run  ")
     f = ttk.LabelFrame(t3, text=" Programs and folders ")
@@ -1868,7 +1853,7 @@ def run_gui() -> None:
             bad = need > 0.6 * ram[0]
             mem_note.configure(text=f"{V['parallel_jobs'].get()} jobs x {V['maxcore'].get()} MB = {need:.1f} GB "
                                     f"of {ram[0]:.0f} GB RAM." + (" Too much: ORCA can use more than this, and "
-                                                                 "Windows then swaps and the run crawls."
+                                                                 "Windows then swaps to disk, which is very slow."
                                                                  if bad else " OK."),
                                style="Warn.TLabel" if bad else "Hint.TLabel")
         else:
@@ -1994,7 +1979,7 @@ def run_gui() -> None:
                      ("Down", lambda: queue_move(1)), ("Show in window", queue_load), ("Remove", queue_remove)):
         ttk.Button(qb, text=txt, command=cmd).pack(side="left", padx=(0, 6))
 
-    # ============ tab 4: progress
+    # ---- tab 4: progress
     t4 = ttk.Frame(nb)
     nb.add(t4, text="  5  Progress & log  ")
     f = ttk.Frame(t4)
@@ -2054,7 +2039,7 @@ def run_gui() -> None:
         if follow.get():
             logbox.see("end")
 
-    # ============ tab 6: results
+    # ---- tab 6: results
     t6 = ttk.Frame(nb)
     nb.add(t6, text="  6  Results  ")
     rf = ttk.Frame(t6)
@@ -2190,12 +2175,12 @@ def run_gui() -> None:
             root.after(100, show_pic)
 
 
-    # ---------------------------------------------------------------- Multiwfn
+    # ---- Multiwfn
     def open_multiwfn():
         exe = Path(V["multiwfn"].get().strip() or "-")
         if not exe.is_file():
-            if messagebox.askyesno(APP_NAME, "Multiwfn is not set up. It is free, but its author distributes it "
-                                             "himself, so it cannot come with this program.\n\nOpen the Multiwfn "
+            if messagebox.askyesno(APP_NAME, "Multiwfn is not set up. It is free, but it is distributed by its "
+                                             "author and does not come with this program.\n\nOpen the Multiwfn "
                                              "download page? After unzipping it, set Multiwfn.exe on tab 4."):
                 import webbrowser
                 webbrowser.open(MULTIWFN_URL)
@@ -2237,7 +2222,7 @@ def run_gui() -> None:
                                       "(the HOMO/LUMO numbers are in the results, orbitals.csv). For pictures: "
                                       "main menu 200 > 3 or 5 > 4 (grid data of an orbital).")
 
-    # ============ tab 7: 3D viewer
+    # ---- tab 7: 3D viewer
     t7 = ttk.Frame(nb)
     nb.add(t7, text="  7  3D viewer  ")
     vf = ttk.Frame(t7)
@@ -2393,7 +2378,7 @@ def run_gui() -> None:
     cv.bind("<Configure>", lambda _: draw3d())
     nb.bind("<<NotebookTabChanged>>", lambda _: nb.select() == str(t7) and not S3["files"] and scan3d(), add="+")
 
-    # ============ tab 8: interactive spectra
+    # ---- tab 8: interactive spectra
     t8 = ttk.Frame(nb)
     nb.add(t8, text="  8  Spectra  ")
     SV = {"kind": tk.StringVar(value="1H"), "mhz": tk.StringVar(value=str(settings.get("mhz", 400))),
@@ -2798,7 +2783,7 @@ def run_gui() -> None:
     SV["lw"].set(LW_DEFAULT["1H"][0])
     nb.bind("<<NotebookTabChanged>>", lambda _: nb.select() == str(t8) and not SVS["files"] and sv_scan(), add="+")
 
-    # ============ bottom bar
+    # ---- bottom bar
     b_start = ttk.Button(bottom, text="▶  Start run", style="Big.TButton")
     b_start.pack(side="left")
     b_stop = ttk.Button(bottom, text="■  Stop", state="disabled")
@@ -2816,7 +2801,7 @@ def run_gui() -> None:
     status = ttk.Label(bottom, text="", style="Hint.TLabel")
     status.pack(side="left", padx=12)
 
-    # ---------------------------------------------------------------- checks
+    # ---- checks
     def validate(for_run=True) -> list:
         """(level, message) problems; level 'err' blocks a run."""
         s = current_settings()
@@ -3032,7 +3017,7 @@ def run_gui() -> None:
                 return
         write_py_copy(pipeline_path, current_settings(), Path(p))
         messagebox.showinfo(APP_NAME, f"Written:\n{p}\n\nOpen it in VS Code and press Run, or use it from "
-                                      f"here: it behaves exactly like this window's settings.")
+                                      f"here. It has the settings of this window.")
 
     b_py.configure(command=save_py)
 
@@ -3094,7 +3079,7 @@ def run_gui() -> None:
         refresh_tree(select=0)
         load_editor()
 
-    # ---------------------------------------------------------------- running
+    # ---- running
     def recent_activity(wd: Path, names) -> float:
         """Seconds since any ORCA .out of these candidates last changed (inf if none)."""
         newest = 0.0
@@ -3304,7 +3289,7 @@ def run_gui() -> None:
                        "Finished. Results are in each candidate's 'results' folder." if ok else
                        "Ended with problems: see the red lines in the log.")
                 if ok:
-                    pbar["value"] = 99.99      # exactly the maximum shows an empty bar in some Tk themes
+                    pbar["value"] = 99.99      # the maximum itself shows an empty bar in some Tk themes
                 plabel.configure(text=msg if len(msg) < 50 else ("Finished" if ok else "Ended"))
                 status.configure(text=msg)
                 log_line(msg, "ok" if ok else "err")
@@ -3404,7 +3389,7 @@ def run_gui() -> None:
     root.protocol("WM_DELETE_WINDOW", on_close)
     queue_save()
 
-    # ---------------------------------------------------------------- start
+    # ---- start
     refresh_tree(select=0)
     load_editor()
     update_plan()
