@@ -5,11 +5,12 @@ Edit the USER SETTINGS block below, then press Run in VS Code (or: python smiles
 
 Steps for every candidate SMILES:
   1. SMILES -> 3D structure (RDKit)
-  2. conformer search (ORCA GOAT with xtb, or RDKit/MMFF if you have no xtb)
+  2. conformer search (RDKit/MMFF, or ORCA GOAT if you have xtb)
   3. DFT optimisation + frequencies of every conformer (free energies for the Boltzmann weights)
   4. NMR shieldings of every conformer inside the energy window
   5. 1H-1H spin-spin couplings of the same conformers (optional)
-  6. TMS computed at the same level in the same solvent (or your own TMS sigma / scaling factors)
+  6. shifts from linear scaling where a fit for the level is built in (CDCl3), otherwise from TMS computed
+     at the same level in the same solvent (or from your own TMS sigma / scaling factors)
   7. Boltzmann averaging, equivalent-nuclei averaging (diastereotopic H kept separate, CH3 averaged)
   8. Results: structures labelled with shifts (PNG + SVG), shift and coupling tables, a text report,
      side-by-side picture of all candidates. Optional: comparison with experiment + DP4+ input file.
@@ -33,9 +34,9 @@ Setup, once, in the VS Code terminal (with the Python that VS Code uses):
 
 ORCA: set ORCA_PATH below to the full path of orca.exe. Every ORCA job runs on one core (no %pal block,
       no MPI), and MAX_PARALLEL_JOBS jobs run at the same time.
-xtb:  the GOAT conformer search calls xtb. Download xtb 6.7.1 or newer
+xtb:  only needed for CONFORMERS["method"] = "goat", which calls xtb. Download xtb 6.7.1 or newer
       (github.com/grimme-lab/xtb/releases), copy bin\\xtb.exe into the ORCA folder and rename it
-      otool_xtb.exe. Without xtb, set CONFORMERS["method"] = "rdkit".
+      otool_xtb.exe. The default conformer search, "rdkit", needs no xtb.
 """
 
 # ---- USER SETTINGS
@@ -133,7 +134,7 @@ EXPERIMENTAL_CSV = None     # e.g. r"F:\ORCA\...\exp.csv"
 
 # ---- Stage settings (used as written when PRESET = None)
 CONFORMERS = {
-    "method": "goat",           # goat (ORCA GOAT + xtb) | rdkit (ETKDG + MMFF, no xtb needed)
+    "method": "rdkit",          # rdkit (ETKDG + MMFF, no xtb needed) | goat (ORCA GOAT + xtb)
     "goat_keywords": "XTB GOAT",
     "goat_block": "MAXEN 6.0",  # extra lines inside %goat ... end ("" for none)
     "max_conformers": 30,       # lowest-N conformers go on to DFT
@@ -218,6 +219,9 @@ AVERAGING = {
 REFERENCE = {
     "tms_sigma": {},            # e.g. {"H": 31.75, "C": 187.9}. Empty = TMS computed once per solvent
     "scaling": {},              # e.g. {"H": {"slope": -1.0823, "intercept": 31.8486}} (valid only for its level!)
+    "auto_scaling": True,       # use the built-in 1H/13C scaling line when the geometry level, NMR level and
+                                # solvent match one (table SCALING_LINES, all for chloroform). False = always TMS.
+                                # shifts.csv lists the TMS-referenced shift next to the scaled one either way.
 }
 
 HEAVY_ATOMS = {
@@ -398,20 +402,57 @@ def log(msg: str = "") -> None:
         _bar_draw()
 
 
+# ---- linear scaling:  delta = (intercept - sigma) / (-slope)
+# Each line belongs to one geometry level, NMR level and solvent. DELTA50 lines: this program with ORCA 6.1.1 on
+# the 50 molecules of Cohen et al., Molecules 2023, 28, 2449, CPCM chloroform (benchmark/ in the repository).
+SCALING_LINES = [
+    {"source": "DELTA50", "solvation": "cpcm", "opt": "r2SCAN-3c", "nmr": "PBE0 / pcSseg-2",
+     "H": {"slope": -1.0775, "intercept": 31.502}, "C": {"slope": -1.0913, "intercept": 184.518}},
+    {"source": "DELTA50", "solvation": "cpcm", "opt": "r2SCAN-3c", "nmr": "PBE0 / pcSseg-1",
+     "H": {"slope": -1.0616, "intercept": 31.542}, "C": {"slope": -1.0556, "intercept": 184.666}},
+    {"source": "DELTA50", "solvation": "cpcm", "opt": "r2SCAN-3c", "nmr": "mPW1PW / 6-311+G(2d,p)",
+     "H": {"slope": -1.0774, "intercept": 31.849}, "C": {"slope": -1.0519, "intercept": 186.567}},
+    {"source": "CHESHIRE", "solvation": None, "opt": "B3LYP / 6-31+G(d,p)", "nmr": "mPW1PW / 6-311+G(2d,p)",
+     "H": {"slope": -1.0823, "intercept": 31.8486}, "C": {"slope": -1.0448, "intercept": 186.0596}},
+]
+
+
+def _level_key(method: str, basis: str = None) -> tuple:
+    if basis is None:
+        method, basis = split_level(method)
+    clean = lambda t: re.sub(r"\s+", " ", (t or "").strip().lower())
+    return clean(method).replace("mpw1pw91", "mpw1pw"), clean(basis)
+
+
+def builtin_scaling(cfg: dict) -> tuple:
+    """(scaling per element, source) of the built-in line for this molecule's own levels and solvent, or ({}, "")."""
+    if not cfg["reference"].get("auto_scaling", True):
+        return {}, ""
+    if (cfg.get("solvent") or "").strip().lower() not in ("chloroform", "chcl3") or (cfg["nmr"].get("extra") or "").strip():
+        return {}, ""
+    o, n = cfg["opt"], cfg["nmr"]
+    for line in SCALING_LINES:
+        if line["solvation"] and line["solvation"] != str(cfg.get("solvation", "cpcm")).lower():
+            continue
+        if _level_key(line["opt"]) == _level_key(o["method"], o["basis"]) and \
+                _level_key(line["nmr"]) == _level_key(n["method"], n["basis"]):
+            own = {el for sec in (o, n) for k in ("element_basis", "element_ecp") for el in (sec.get(k) or {})}
+            return {el: dict(line[el]) for el in ("H", "C") if el in n["nuclei"] and el not in own}, line["source"]
+    return {}, ""
+
+
 # ---- presets
-_CHESHIRE_CHCL3 = {"H": {"slope": -1.0823, "intercept": 31.8486},
-                   "C": {"slope": -1.0448, "intercept": 186.0596}}
 
 PRESETS = {
     "pcsseg2": {
-        "about": "Default. r2SCAN-3c geometries + PBE0/pcSseg-2 shieldings (H-Kr only).",
+        "about": "Default. r2SCAN-3c geometries + PBE0/pcSseg-2 shieldings (H-Kr only); DELTA50 scaling in chloroform.",
         "settings": {
             "opt": {"method": "r2SCAN-3c", "basis": "", "aux": ""},
             "nmr": {"method": "PBE0", "basis": "pcSseg-2", "aux": "AutoAux RIJCOSX"},
         },
     },
     "fast": {
-        "about": "Screening many candidates: r2SCAN-3c + PBE0/pcSseg-1 (double-zeta shielding basis).",
+        "about": "Screening many candidates: r2SCAN-3c + PBE0/pcSseg-1 (double-zeta shielding basis); DELTA50 scaling in chloroform.",
         "settings": {
             "opt": {"method": "r2SCAN-3c", "basis": "", "aux": ""},
             "nmr": {"method": "PBE0", "basis": "pcSseg-1", "aux": "AutoAux RIJCOSX"},
@@ -436,9 +477,7 @@ PRESETS = {
         "settings": {
             "opt": {"method": "B3LYP", "basis": "6-31+G(d,p)", "aux": "RIJCOSX AutoAux"},
             "nmr": {"method": "mPW1PW", "basis": "6-311+G(2d,p)", "aux": "RIJCOSX AutoAux"},
-            "reference": {"scaling": _CHESHIRE_CHCL3},
         },
-        "scaling_solvent": "chloroform",
     },
     "heavy-x2c": {
         "about": "Iodine/heavy atoms, all-electron scalar X2C: PBE0/x2c-TZVPall-s on every atom.",
@@ -594,11 +633,6 @@ def build_config() -> dict:
         if PRESET not in PRESETS:
             raise ValueError(f"Unknown PRESET {PRESET!r}; choose from {sorted(PRESETS)}")
         cfg = _merge(cfg, PRESETS[PRESET]["settings"])
-        ps = PRESETS[PRESET].get("scaling_solvent")
-        if ps and (cfg["solvent"] or "").lower() not in (ps, "chcl3") and not REFERENCE.get("scaling"):
-            log(f"WARNING: preset {PRESET} scaling factors are for {ps}; they are dropped because "
-                f"SOLVENT is {cfg['solvent']!r}.")
-            cfg["reference"]["scaling"] = {}
     if not cfg["molecules"]:
         raise ValueError("MOLECULES is empty: add at least one  name: SMILES  entry.")
     for n, spec in cfg["molecules"].items():
@@ -1406,16 +1440,21 @@ def rdkit_conformers(mol, n: int, prune: float, window: float, seed: int):
     mol = Chem.Mol(mol)
     params = AllChem.ETKDGv3()
     params.randomSeed = seed
-    params.pruneRmsThresh = prune
     cids = list(AllChem.EmbedMultipleConfs(mol, numConfs=n, params=params))
     if AllChem.MMFFHasAllMoleculeParams(mol):
         res = AllChem.MMFFOptimizeMoleculeConfs(mol, maxIters=5000)
     else:
         res = AllChem.UFFOptimizeMoleculeConfs(mol, maxIters=5000)
-    out = [(e, mol.GetConformer(cid).GetPositions()) for cid, (_, e) in zip(cids, res)]
-    out.sort(key=lambda t: t[0])
-    emin = out[0][0]
-    return [(e, xyz) for e, xyz in out if e - emin <= window]
+    out = sorted((e, cid) for cid, (_, e) in zip(cids, res))
+    # remove duplicates after the minimisation: pruning the raw structures can drop the chair of a six-membered
+    # ring because it is close to a twist-boat that was found first
+    heavy, kept = Chem.RemoveHs(mol), []
+    for e, cid in out:
+        if e - out[0][0] > window:
+            break
+        if not any(abs(e - f) < 0.1 and AllChem.GetBestRMS(Chem.Mol(heavy), heavy, cid, k) < prune for f, k in kept):
+            kept.append((e, cid))
+    return [(e, mol.GetConformer(cid).GetPositions()) for e, cid in kept]
 
 
 def symbols(mol) -> list:
@@ -3202,6 +3241,9 @@ class Molecule:
         self.charge = self.cfg["charge"] if self.cfg["charge"] is not None else Chem.GetFormalCharge(self.mol)
         self.mult = self.cfg["multiplicity"]
         self.solvent = self.cfg["solvent"] or ""
+        self.scaling_source = "settings" if self.cfg["reference"].get("scaling") else ""
+        if not self.scaling_source and not single_conformer:
+            self.cfg["reference"]["scaling"], self.scaling_source = builtin_scaling(self.cfg)
         self.groups = []
         self.hala = hala_flags(self.mol, self.cfg["heavy_atoms"]["hala_elements"])
         self._check_basis()
@@ -4955,8 +4997,8 @@ def write_step_report(cfg, m, error=None, tms=None, res=None, is_ref=False) -> d
               f"GOAT job: {_job_state(goat, 'goat')}, {_min(t) or '?'} min (`{DIR_CONF}/goat/goat.out`)", ""]
     elif m.cfg["conformers"]["method"] == "rdkit":
         c = m.cfg["conformers"]
-        L += [f"Method: RDKit ETKDG ({c['rdkit_num_confs']} attempts, pruned at {c['rdkit_prune_rms']} A RMSD), "
-              f"MMFF minimised, kept within {c['rdkit_window']} kcal/mol.", ""]
+        L += [f"Method: RDKit ETKDG ({c['rdkit_num_confs']} attempts), MMFF minimised, "
+              f"duplicates removed at {c['rdkit_prune_rms']} A RMSD, kept within {c['rdkit_window']} kcal/mol.", ""]
     if ens.exists():
         confs = read_multixyz(ens)
         if notes and not m.single:
@@ -5075,7 +5117,7 @@ def write_step_report(cfg, m, error=None, tms=None, res=None, is_ref=False) -> d
         for el in (e for e in m.cfg["nmr"]["nuclei"] if e in m.syms):
             if el in scal:
                 p = scal[el]
-                rows.append([el, "linear scaling", f"slope {p['slope']}, intercept {p['intercept']}",
+                rows.append([el, "linear scaling" + (f" ({m.scaling_source})" if m.scaling_source else ""), f"slope {p['slope']}, intercept {p['intercept']}",
                              "delta = (intercept - sigma) / (-slope)"])
             elif el in tms:
                 comp, _, dref = REF_COMPOUNDS[el]
@@ -5296,6 +5338,11 @@ def action_run(cfg) -> int:
         log(f"== {c['name']}: {s if isinstance(s, str) else s['smiles']}")
         mo = Molecule(c["cfg"], c["name"], s, shared=c["shared"])
         mo.group, mo.level = c["group"], c["level"]
+        sc = sorted(mo.cfg["reference"]["scaling"])
+        log("   shifts from: " + (f"linear scaling for {', '.join(sc)} ({mo.scaling_source})" if sc else
+                                  "reference compounds at the same level (no scaling line for this level, solvent "
+                                  "and solvation)" if mo.cfg["reference"].get("auto_scaling", True) else
+                                  "reference compounds at the same level"))
         all_mols[c["name"]] = mo
     if bench:
         log(f"Benchmark: {len(cfg['base_molecules'])} molecule(s) x levels -> {len(all_mols)} combination(s); "
@@ -6160,8 +6207,12 @@ def _method_page(fig, rk, mols, header):
     n = m0["nmr"]
     nmr_how = (f"How: GIAO shielding calculations {_cite(refs, 'giao')} at {n['method']} / {n['basis']}"
                + (f" {_cite(refs, 'pcsseg')}" if "pcsseg" in (n["basis"] or "").lower() else "")
-               + f" in {solv}. Shieldings are converted to shifts with TMS computed at the same level "
-                 f"(delta = sigma(TMS) - sigma), then Boltzmann-averaged at {m0['temperature']:.0f} K over the "
+               + f" in {solv}. Shieldings are converted to shifts "
+               + ("by linear scaling (delta = (intercept - sigma) / -slope, "
+                  f"{'factors from the settings' if mols[0].scaling_source == 'settings' else mols[0].scaling_source + ' line for this level'})"
+                  if m0["reference"]["scaling"] else
+                  "with TMS computed at the same level (delta = sigma(TMS) - sigma)")
+               + f", then Boltzmann-averaged at {m0['temperature']:.0f} K over the "
                  "kept conformers. Methyl protons are averaged; the two protons of a CH2 group are kept separate "
                  "where they are not equivalent.")
     if plus:

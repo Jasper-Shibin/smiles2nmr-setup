@@ -17,7 +17,7 @@ The set has 50 small molecules with 114 proton and 143 carbon signals (equivalen
 
 Conformers come from RDKit, geometries from r2SCAN-3c, and shieldings from PBE0/pcSseg-2, PBE0/pcSseg-1 and mPW1PW91/6-311+G(2d,p), all with CPCM chloroform. Errors are given for TMS referencing and for linear scaling. The scaling line for each molecule is fitted to the other 49, so no molecule is scaled with its own data.
 
-- `shifts_table.csv`: MAE, RMSD and largest error per level, plus the scaling line fitted to all molecules
+- `shifts_table.csv`: MAE, RMSD and largest error per level, plus the line fitted to all molecules and the errors it leaves
 - `shifts_signals.csv`: every signal
 - `shifts_per_molecule.csv`: errors per molecule
 
@@ -25,9 +25,27 @@ The assignments were checked against the spreadsheet in the paper's supporting i
 
 smiles2nmr averages the two N-CH3 groups of an amide. With perfect shieldings this alone would leave carbon errors of 2.5 ppm for N,N-dimethylformamide and 1.4 ppm for N,N-dimethylacetamide (0.035 ppm for the protons of both).
 
+## DELTA50 with the settings of the paper
+
+`SET = "paper"` repeats set 1 with the settings of Cohen et al., so the errors can be compared with their published values. Run `SET = "paper-pilot"` first. It does acetone, THF and toluene and shows whether ORCA accepts the inputs.
+
+| | Cohen et al. (Gaussian 16) | This run (ORCA 6.1) |
+|---|---|---|
+| Geometry | B3LYP/6-31G(d), gas phase | B3LYP/G 6-31G(d), gas phase |
+| Shieldings | PBE0/cc-pVTZ | PBE0/cc-pVTZ |
+| | mPW1PW91/cc-pVTZ | mPW1PW/cc-pVTZ |
+| | ωB97X-D/def2-SVP | wB97X-D3/def2-SVP |
+| Solvent, shieldings only | PCM chloroform | CPCM chloroform |
+| Integration grid | ultrafine | DEFGRID3 |
+| Conformers | dominant conformer | conformer of lowest free energy |
+
+`B3LYP/G` is ORCA's name for the B3LYP of Gaussian. ORCA has no ωB97X-D keyword, and ωB97X-D3 is a later refit of it. ORCA also uses the RIJCOSX approximation, and its CPCM differs a little from Gaussian's PCM. TMS gets the same treatment as the molecules.
+
+The jobs go to a `paper` folder inside `WORKING_DIR` and the tables to `benchmark_results_paper.zip`, so finished jobs of the other sets are left alone. `paper_comparison.csv` lists the RMSD values next to the published ones, which come from the paper's supporting spreadsheet. Both use one line fitted to all 50 molecules. The spreadsheet has no proton data for ωB97X-D/def2-SVP.
+
 ## Set 2: stereochemistry (DP4 and DP4+)
 
-Each of 13 compounds of known configuration is ranked against its stereoisomers, once with the program's own DP4+ code and once with DP4 on the PBE0/pcSseg-2 shifts. GOAT finds the conformers.
+Each of 13 compounds of known configuration is ranked against its stereoisomers, once with the program's own DP4+ code and once with DP4 on the PBE0/pcSseg-2 shifts. RDKit finds the conformers; `CONFORMERS_STEREO = "goat"` in `run_benchmark.py` switches to GOAT.
 
 | Compounds | Candidates | Source of the shifts |
 |---|---|---|
