@@ -45,7 +45,7 @@ The jobs go to a `paper` folder inside `WORKING_DIR` and the tables to `benchmar
 
 ## Set 2: stereochemistry (DP4 and DP4+)
 
-Each of 13 compounds of known configuration is ranked against its stereoisomers, once with the program's own DP4+ code and once with DP4 on the PBE0/pcSseg-2 shifts. GOAT finds the conformers.
+Each of 13 compounds of known configuration is ranked against its stereoisomers, once with the program's own DP4+ code and once with DP4 on the PBE0/pcSseg-2 shifts. RDKit finds the conformers; `CONFORMERS_STEREO = "goat"` in `run_benchmark.py` switches to GOAT.
 
 | Compounds | Candidates | Source of the shifts |
 |---|---|---|

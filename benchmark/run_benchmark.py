@@ -28,10 +28,10 @@ WORKING_DIR = r"F:\ORCA\smiles2nmr_benchmark"
 MAX_PARALLEL_JOBS = 4        # serial ORCA jobs side by side; MAX_PARALLEL_JOBS x MAXCORE below ~75 % of the RAM
 MAXCORE = 3000               # MB per job
 
-# Conformer search. DELTA50 molecules are small and nearly all rigid, so RDKit is enough. The stereochemistry set
-# uses GOAT, the default of smiles2nmr, which needs xtb in the ORCA folder (otool_xtb.exe).
+# Conformer search. DELTA50 molecules are small and nearly all rigid, so RDKit is enough. "goat" is the other
+# choice; it needs xtb in the ORCA folder (otool_xtb.exe) and takes much longer on the stereochemistry set.
 CONFORMERS_SHIFTS = "rdkit"
-CONFORMERS_STEREO = "goat"
+CONFORMERS_STEREO = "rdkit"
 
 GEOMETRY_LEVEL = "r2SCAN-3c"
 NMR_LEVELS = ["PBE0 / pcSseg-2", "PBE0 / pcSseg-1", "mPW1PW / 6-311+G(2d,p)"]   # shifts set
@@ -337,6 +337,7 @@ def run_set(kind: str, pilot: bool) -> int:
     prog.MAX_PARALLEL_JOBS, prog.MAXCORE = MAX_PARALLEL_JOBS, MAXCORE
     prog.SOLVENT, prog.SOLVATION, prog.SOLVENT_XTB = "chloroform", "cpcm", None
     prog.EXPERIMENTAL_CSV = None
+    prog.REFERENCE = dict(prog.REFERENCE, scaling={}, auto_scaling=False)     # the tables start from TMS shifts
     prog.EXCEL_EXPORT = prog.PDF_REPORT = False
     prog.SPECTRA = {"enabled": False}
     prog.MEASURED_SPECTRA = {}

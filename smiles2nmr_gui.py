@@ -82,13 +82,13 @@ SOLVENT_LABEL = {v: l for l, v, n in SOLVENTS}
 
 RECIPES = [  # (label, pipeline PRESET key or None, explanation)
     ("Recommended: r2SCAN-3c geometry, PBE0/pcSseg-2 NMR", "pcsseg2",
-     "The default for organic molecules (H to Kr)."),
+     "The default for organic molecules (H to Kr). In chloroform the shifts use DELTA50 linear scaling."),
     ("Fast screening: r2SCAN-3c, PBE0/pcSseg-1", "fast",
-     "About 3x cheaper NMR step. For a first look at many candidates; less accurate 13C."),
+     "About 3x cheaper NMR step, for a first look at many candidates. In chloroform the shifts use DELTA50 linear scaling."),
     ("DP4+ level: B3LYP/6-31G(d), mPW1PW91/6-31+G(d,p)", "dp4plus",
      "The level the DP4+ probability method was built for. Use it if you will calculate DP4+."),
     ("CHESHIRE: B3LYP/6-31+G(d,p), mPW1PW91/6-311+G(2d,p)", "cheshire",
-     "Uses the CHESHIRE linear scaling for chloroform instead of TMS. Only for CDCl3 samples."),
+     "In chloroform the shifts use the CHESHIRE linear scaling. Other solvents use TMS."),
     ("CENSO level: r2SCAN-3c, PBE0-D4/def2-TZVP", "censo",
      "The defaults of the CENSO/ANMR workflow. def2-TZVP covers H to Rn."),
     ("Heavy atoms (I, Sn, ...): relativistic X2C", "heavy-x2c",
@@ -135,7 +135,7 @@ J_BASES = [
     ("Jorge-TZP-DKH", "All-electron, H to Lr, relativistic contraction. Alternative for heavy atoms."),
 ]
 CONFORMER_METHODS = [
-    ("rdkit", "RDKit + MMFF  (no extra software)",
+    ("rdkit", "RDKit + MMFF  (default, no extra software)",
      "Hundreds of RDKit structures, minimised with the MMFF force field. Nothing extra to install."),
     ("goat", "ORCA GOAT + xtb  (more thorough)",
      "ORCA's global conformer search with GFN2-xTB. Needs otool_xtb.exe in the ORCA folder."),
@@ -145,7 +145,8 @@ CONF_LABEL = {k: l for k, l, n in CONFORMER_METHODS}
 
 NOTES = {v: n for v, n in GEOMETRY + NMR_FUNCTIONALS + NMR_BASES + J_BASES}
 NUCLEI = [("H", "1H"), ("C", "13C"), ("F", "19F"), ("P", "31P"), ("N", "15N"), ("Si", "29Si")]
-NUCLEUS_NOTE = ("Each nucleus is referenced to its usual standard, computed at the same level and in the same "
+NUCLEUS_NOTE = ("With a built-in scaling line (see Reference below), 1H and 13C use linear scaling. Otherwise each "
+                "nucleus is referenced to its usual standard, computed at the same level and in the same "
                 "solvent: TMS (1H, 13C, 29Si), CFCl3 (19F), nitromethane (15N; add 380.5 ppm for the liquid-NH3 "
                 "scale) and PH3 for 31P (put on the 85 % H3PO4 scale with delta(PH3) = -266.1 ppm). Molecules "
                 "without that element are not affected. 15N/31P/19F shifts are less accurate than 1H/13C.")
@@ -976,7 +977,8 @@ def run_gui() -> None:
     cb_solv = ttk.Combobox(right, textvariable=ed["solvent"], values=[s[0] for s in SOLVENTS], width=30)
     cb_solv.grid(row=2, column=1, sticky="w", pady=3)
     Tip(cb_solv, "The NMR solvent of this sample. Used as CPCM(...) in every DFT step and ALPB(...) in GOAT. "
-                 "TMS is calculated once in each solvent you use.")
+                 "TMS is calculated once in each solvent you use. Linear scaling of the shifts is built in for "
+                 "chloroform only.")
     sbf = ttk.Frame(right)
     sbf.grid(row=2, column=2, sticky="w", padx=4)
     b_more = ttk.Button(sbf, text="More solvents...")
@@ -1388,7 +1390,9 @@ def run_gui() -> None:
 
     ttk.Label(t2, style="Hint.TLabel", wraplength=1100, justify="left",
               text="Reference: the reference compounds (TMS etc.) are calculated at the same level in the same "
-                   "solvent, so shift = sigma(reference) - sigma. Each candidate uses its own solvent(s) from tab 1.").pack(
+                   "solvent, so shift = sigma(reference) - sigma. In chloroform with CPCM, the Recommended and Fast levels "
+                   "take 1H and 13C shifts from a linear scaling line fitted to the 50 molecules of DELTA50 instead; "
+                   "shifts.csv lists both values. Each candidate uses its own solvent(s) from tab 1.").pack(
         anchor="w", padx=12, pady=6)
 
     guard_busy = [False]
@@ -2139,7 +2143,7 @@ def run_gui() -> None:
             out += ["DP4 probabilities (%), candidates in the same solvent", "-" * 52,
                     table_text(read_csv_rows(wd / "dp4.csv")), ""]
         if (wd / "summary.csv").is_file():
-            out += ["Errors vs experiment (ppm): TMS = referenced, fit = linear scaling on your data", "-" * 52,
+            out += ["Errors vs experiment (ppm): TMS = referenced, scaled = built-in scaling line, fit = linear scaling on your data", "-" * 52,
                     table_text(read_csv_rows(wd / "summary.csv")), ""]
         names = [m["name"] for m in molecules]
         if (wd / "benchmark.csv").is_file():
@@ -2909,8 +2913,14 @@ def run_gui() -> None:
             P.append(("err", "The experimental CSV was not found (or clear the box)."))
         if not any(l == "err" for l, _ in P):
             P += basis_problems(s)
-        if s["recipe"] == "cheshire" and any(m["solvent"] != "chloroform" for m in s["molecules"]):
-            P.append(("warn", "CHESHIRE scaling is only for chloroform; other solvents fall back to TMS."))
+        if s["recipe"] in ("pcsseg2", "fast", "cheshire"):
+            unscaled = s.get("solvation", "cpcm") != "cpcm" and s["recipe"] != "cheshire" or any(
+                x != "chloroform" for m in s["molecules"] for x in [m["solvent"]] + list(m.get("more_solvents", [])))
+            if unscaled:
+                P.append(("warn", "Linear scaling is built in for chloroform" +
+                          ("" if s["recipe"] == "cheshire" else " with CPCM") + " only. The other shifts are "
+                          "referenced to TMS, which puts 13C several ppm too high at these levels; compare them "
+                          "after a linear fit."))
         if "x2c" in s["nmr_basis"].lower() and "X2C" not in s["nmr_method"].upper() and s["recipe"] is None:
             P.append(("warn", "An x2c basis is meant to be used with an X2C method (e.g. 'PBE0 X2C')."))
         return P
@@ -2972,8 +2982,10 @@ def run_gui() -> None:
             if c["couplings"]["enabled"]:
                 txt.append("---- Step 5: J couplings (5_J_coupling\\cNNN\\j.inp)\n" + mod.j_input(c, ch, 1, "opt.xyz",
                                                                                                els))
-            if c["reference"].get("scaling"):
-                txt.append(f"Shifts: linear scaling {c['reference']['scaling']}\n")
+            scal = c["reference"].get("scaling") or getattr(mod, "builtin_scaling", lambda _c: ({}, ""))(c)[0]
+            if scal:
+                txt.append("Shifts: linear scaling, " + "; ".join(
+                    f"{el} slope {p['slope']}, intercept {p['intercept']}" for el, p in scal.items()) + "\n")
             else:
                 txt.append("Shifts: TMS computed with the same steps 3 and 4 in each solvent used.\n")
         notes = buf.getvalue().strip()

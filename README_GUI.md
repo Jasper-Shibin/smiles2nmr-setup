@@ -14,6 +14,8 @@ ORCA is not part of the program. The window runs the ORCA you point it to on tab
 
 ## xtb for ORCA's GOAT conformer search
 
+You only need xtb if you choose GOAT on tab 2. The default conformer search is RDKit with the MMFF force field, which needs no extra software.
+
 ORCA 6.1 runs GOAT through xtb. It looks for xtb 6.7.1 or later in the ORCA folder, named `otool_xtb.exe`, with `libiomp5md.dll` next to it.
 
 `build_windows_exe.bat` downloads the official xtb 6.7.1 Windows release from the xtb GitHub page, checks its SHA-256 and puts it in `xtb\` next to the .exe, so the installer carries it. On tab 4, *Set up xtb for GOAT...* copies it into your ORCA folder as `otool_xtb.exe`, along with `libiomp5md.dll` if that is missing. An existing `otool_xtb.exe` is kept as `otool_xtb.exe.old` after the button asks you. When you run the .py instead of the .exe, the same button downloads xtb (38 MB) into `%LOCALAPPDATA%\smiles2nmr_gui\xtb`. If Windows won't let the program write to the ORCA folder (under `C:\Program Files`, for example), the button opens both folders so you can copy the two files yourself.
@@ -36,9 +38,19 @@ Each candidate gets a name, which becomes its folder (`Isomer-A`, say), a SMILES
 
 ### 2. Method & basis set
 
-"Quick choice" fills in a published level of theory: Recommended, Fast, DP4+, CHESHIRE, CENSO, Heavy atoms X2C or Heavy atoms ECP. You can also set each step yourself (conformer search with RDKit or GOAT, the geometry method, the NMR functional and basis set, J couplings on or off and their basis set), and each choice has a one-line explanation. CPCM is the default solvent model; SMD is the alternative.
+"Quick choice" fills in a published level of theory: Recommended, Fast, DP4+, CHESHIRE, CENSO, Heavy atoms X2C or Heavy atoms ECP. You can also set each step yourself (conformer search with RDKit, the default, or GOAT, the geometry method, the NMR functional and basis set, J couplings on or off and their basis set), and each choice has a one-line explanation. CPCM is the default solvent model; SMD is the alternative.
 
-Step 4 has tick boxes for 19F, 31P, 15N and 29Si next to 1H and 13C. Each nucleus is referenced to its usual standard, calculated at the same level and in the same solvent: TMS for 1H, 13C and 29Si, CFCl3 for 19F, nitromethane for 15N (add 380.5 ppm for the liquid-NH3 scale) and PH3 for 31P, put on the 85 % H3PO4 scale with delta(PH3) = -266.1 ppm. Every element gets its own labelled picture and list, and molecules without that element are not run again.
+In chloroform with CPCM, the Recommended and Fast levels convert 1H and 13C shieldings to shifts with a linear scaling line. The lines come from this program's own ORCA 6.1.1 results for the 50 molecules of DELTA50 (Cohen et al., Molecules 2023, 28, 2449):
+
+| Level | 1H slope, intercept | 13C slope, intercept |
+|---|---|---|
+| r2SCAN-3c // PBE0/pcSseg-2 (Recommended) | -1.0775, 31.502 | -1.0913, 184.518 |
+| r2SCAN-3c // PBE0/pcSseg-1 (Fast) | -1.0616, 31.542 | -1.0556, 184.666 |
+| r2SCAN-3c // mPW1PW91/6-311+G(2d,p) | -1.0774, 31.849 | -1.0519, 186.567 |
+
+The CHESHIRE quick choice has its own published chloroform line. The program checks level and solvent for each candidate. Other solvents, SMD with a DELTA50 line, and levels without a line use TMS, and TMS-referenced 13C shifts at the Recommended level were on average 9.5 ppm too high for DELTA50. `shifts.csv` always lists the TMS value next to the scaled one. In the .py, `REFERENCE["auto_scaling"] = False` turns the built-in lines off and `REFERENCE["scaling"]` takes your own. The DP4+ job keeps its own TMS reference.
+
+Step 4 has tick boxes for 19F, 31P, 15N and 29Si next to 1H and 13C. Without a scaling line, each nucleus is referenced to its usual standard, calculated at the same level and in the same solvent: TMS for 1H, 13C and 29Si, CFCl3 for 19F, nitromethane for 15N (add 380.5 ppm for the liquid-NH3 scale) and PH3 for 31P, put on the 85 % H3PO4 scale with delta(PH3) = -266.1 ppm. Every element gets its own labelled picture and list, and molecules without that element are not run again.
 
 Step 6 adds properties of the same conformers, each Boltzmann-weighted like the shifts:
 - IR, read from the frequency part of the optimisations at no extra cost.
